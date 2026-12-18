@@ -492,6 +492,7 @@ public sealed class ExpeditionSettings
     public bool ShowPathInWorld { get; set; } = true;
     public bool ShowPathOnMap { get; set; } = true;
     public bool ShowWarningRemnants { get; set; } = true;
+    public bool HideNavPathsInExpedition { get; set; } = true;
 
     public string PlannedCircleColor { get; set; } = "#B060FF";
     public string PlacedCircleColor { get; set; } = "#FF4444";
@@ -517,6 +518,7 @@ public sealed class ExpeditionSettings
     public float ChestMapsWeight { get; set; } = 1.2f;
     public float ChestUniquesWeight { get; set; } = 1.0f;
     public float ChestOtherWeight { get; set; } = 0.8f;
+    public float MonolithExWeight { get; set; } = 0.5f;
     public int LogbookCaveRunicMul { get; set; } = 3;
     public int LogbookCaveArtifactMul { get; set; } = 3;
     public int LogbookBossRunicMul { get; set; } = 10;
@@ -546,6 +548,7 @@ public sealed class ExpeditionSettings
         ChestMapsWeight = ChestMapsWeight,
         ChestUniquesWeight = ChestUniquesWeight,
         ChestOtherWeight = ChestOtherWeight,
+        MonolithExWeight = MonolithExWeight,
         LogbookCaveRunicMul = LogbookCaveRunicMul,
         LogbookCaveArtifactMul = LogbookCaveArtifactMul,
         LogbookBossRunicMul = LogbookBossRunicMul,

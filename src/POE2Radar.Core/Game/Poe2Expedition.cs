@@ -29,10 +29,13 @@ public sealed class Poe2Expedition
         ChestOther,
         Cave,
         Boss,
+        Monolith,
     }
 
+    public readonly record struct MonolithInput(NumVec2 Grid, double BestEx, string BestName, bool Collected);
+
     public sealed record Remnant(uint Id, NumVec2 Grid, Vector3 World, IReadOnlyList<string> Mods);
-    public sealed record Target(uint Id, NumVec2 Grid, Vector3 World, TargetKind Kind, string SubMeta);
+    public sealed record Target(uint Id, NumVec2 Grid, Vector3 World, TargetKind Kind, string SubMeta, double ValueEx = 0, string Label = "");
 
     public sealed record Snapshot(
         bool HasEncounter,
@@ -103,7 +106,8 @@ public sealed class Poe2Expedition
         nint inGameState,
         nint areaInstance,
         string areaCode,
-        IReadOnlyList<Poe2Live.EntityDot> entities)
+        IReadOnlyList<Poe2Live.EntityDot> entities,
+        IReadOnlyList<MonolithInput>? monoliths = null)
     {
         if (areaInstance == 0 || inGameState == 0)
         {
@@ -209,6 +213,34 @@ public sealed class Poe2Expedition
         var autoRadius = Poe2.Expedition.BaseRadiusGrid * (100 + _radiusBonusPct) / 100f;
         var autoRange  = Poe2.Expedition.BaseRangeGrid  * (100 + _rangeBonusPct)  / 100f;
 
+        // Merge priced Runeshape Monoliths (Expedition2Encounter inside Grand Expeditions) as high-value targets.
+        IReadOnlyList<Target> allTargets;
+        if (monoliths is { Count: > 0 })
+        {
+            var merged = new List<Target>(_targets.Count + monoliths.Count);
+            merged.AddRange(_targets.Values);
+            uint mId = 0x7F000000u;
+            foreach (var m in monoliths)
+            {
+                if (m.Collected || m.BestEx <= 0) continue;
+                // Match the live entity's world Z if present; else fall back to detonator Z.
+                var wz = _detonatorWorld.Z;
+                foreach (var e in entities)
+                {
+                    if (e.Metadata.IndexOf("Expedition2Encounter", StringComparison.OrdinalIgnoreCase) >= 0
+                        && NumVec2.DistanceSquared(e.Grid, m.Grid) < 9f)
+                    { wz = e.World.Z; break; }
+                }
+                var world = new Vector3 { X = m.Grid.X * Poe2.WorldToGridRatio, Y = m.Grid.Y * Poe2.WorldToGridRatio, Z = wz };
+                merged.Add(new Target(mId++, m.Grid, world, TargetKind.Monolith, "Expedition2Encounter", m.BestEx, m.BestName));
+            }
+            allTargets = merged;
+        }
+        else
+        {
+            allTargets = _targets.Values.ToArray();
+        }
+
         return new Snapshot(
             HasEncounter: _hasDetonator || _remnants.Count > 0 || _targets.Count > 0,
             Detonated: _detonated,
@@ -222,7 +254,7 @@ public sealed class Poe2Expedition
             AutoRadiusGrid: autoRadius,
             AutoRangeGrid: autoRange,
             Remnants: _remnants.Values.ToArray(),
-            Targets: _targets.Values.ToArray(),
+            Targets: allTargets,
             PlacedExplosives: placed);
     }
 

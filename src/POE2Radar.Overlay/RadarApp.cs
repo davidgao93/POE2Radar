@@ -1178,7 +1178,10 @@ public sealed class RadarApp : IDisposable
         var entities = worldFresh ? snap.Entities : Array.Empty<Poe2Live.EntityDot>();
         var landmarks = worldFresh ? snap.Landmarks : Array.Empty<Poe2Live.Landmark>();
         var terrain = worldFresh ? snap.Terrain : null;
-        var selectedPaths = worldFresh ? snap.SelectedPaths : Array.Empty<SelectedPath>();
+        var suppressNavPaths = _settings.Expedition.HideNavPathsInExpedition
+            && (snap.AreaCode.StartsWith("ExpeditionLogBook_", StringComparison.OrdinalIgnoreCase)
+                || expOverlay is { PlannedSteps.Count: > 0 });
+        var selectedPaths = worldFresh && !suppressNavPaths ? snap.SelectedPaths : Array.Empty<SelectedPath>();
         var legend = worldFresh ? snap.Legend : (IReadOnlyList<LegendEntry>)Array.Empty<LegendEntry>();
         var hpTargets = worldFresh ? (IReadOnlyList<HpBarTarget>)_hpFrame : Array.Empty<HpBarTarget>();
         var itemLabels = worldFresh ? (IReadOnlyList<ItemLabel>)_itemFrame : Array.Empty<ItemLabel>();
@@ -1420,7 +1423,10 @@ public sealed class RadarApp : IDisposable
         // Conquerors Battlefield planning advisor — cheap when closed; solves optimal 4x2 placement when open.
         UpdateBattlefield(inGameState);
 
-        // Classic Expedition / Logbook explosive planner — tracks Detonator, Remnants, Runic/Chest markers, placed explosives.
+        // Runeshape monolith rewards — resolve before UpdateExpedition so Grand Expedition pathing can weight high-value monoliths.
+        UpdateMonoliths(areaInstance, areaLevel, areaHash);
+
+        // Classic Expedition / Logbook explosive planner — tracks Detonator, Remnants, Runic/Chest markers, priced Monoliths, placed explosives.
         UpdateExpedition(inGameState, areaInstance, areaCode, areaHash);
 
         // Loot-tag value chips — throttled, invisible-subtree-pruned UI scan; matches tag text → price.
@@ -1430,10 +1436,6 @@ public sealed class RadarApp : IDisposable
         // Hover price — the item under the cursor in an item UI (inventory/stash/vendor), priced + published
         // as a spec the render thread anchors beside the game tooltip (its rect re-read live).
         UpdateHoverPrice(inGameState);
-
-        // Runeshape monolith rewards — resolve each in-world monolith device + price its offered rewards
-        // (area-wide, before the panel is opened). Publishes its own _monoRender bundle.
-        UpdateMonoliths(areaInstance, areaLevel, areaHash);
 
 
         // Rebuild the unified navigation-target list (tiles + entity POIs) for this tick.
@@ -1592,7 +1594,12 @@ public sealed class RadarApp : IDisposable
             _expAreaHash = areaHash;
         }
 
-        var snap = _expedition.Read(_live, inGameState, areaInstance, areaCode, _entities);
+        var mr = _monoRender;
+        IReadOnlyList<Poe2Expedition.MonolithInput>? monoInputs = mr.AreaHash == areaHash && mr.Markers.Count > 0
+            ? mr.Markers.Select(m => new Poe2Expedition.MonolithInput(m.Grid, m.BestEx, m.BestName, m.Collected)).ToArray()
+            : null;
+
+        var snap = _expedition.Read(_live, inGameState, areaInstance, areaCode, _entities, monoInputs);
         _expSnap = snap;
 
         if (!snap.HasEncounter || snap.Detonated)
@@ -1773,6 +1780,8 @@ public sealed class RadarApp : IDisposable
             chestCount = snap.Targets.Count(t => t.Kind is >= Poe2Expedition.TargetKind.ChestCurrency and <= Poe2Expedition.TargetKind.ChestOther),
             caveCount = snap.Targets.Count(t => t.Kind == Poe2Expedition.TargetKind.Cave),
             bossCount = snap.Targets.Count(t => t.Kind == Poe2Expedition.TargetKind.Boss),
+            monolithCount = snap.Targets.Count(t => t.Kind == Poe2Expedition.TargetKind.Monolith),
+            monolithTotalEx = Math.Round(snap.Targets.Where(t => t.Kind == Poe2Expedition.TargetKind.Monolith).Sum(t => t.ValueEx), 1),
             warningCount = ExpeditionPlanner.FindWarningRemnants(snap.Remnants, warnSet).Count,
             presentDangerKeys = presentDangerKeys.ToArray(),
             remnants = snap.Remnants.Select(r => new
@@ -1786,6 +1795,7 @@ public sealed class RadarApp : IDisposable
             plan = plan == null ? null : new
             {
                 totalScore = Math.Round(plan.TotalScore, 2),
+                totalMonolithEx = Math.Round(plan.TotalMonolithEx, 1),
                 warningsHit = plan.TotalWarningsHit,
                 iterations = plan.Iterations,
                 elapsedMs = Math.Round(plan.ElapsedMs, 0),
@@ -1800,6 +1810,8 @@ public sealed class RadarApp : IDisposable
                     newRemnants = s.NewRemnants,
                     newLoot = s.NewLoot,
                     warnings = s.WarningHits,
+                    monolithEx = Math.Round(s.MonolithEx, 1),
+                    note = s.Note,
                 }),
             },
             dangerCatalog = ExpeditionPlanner.DangerCatalog.Select(d => new { key = d.Key, label = d.Label }),

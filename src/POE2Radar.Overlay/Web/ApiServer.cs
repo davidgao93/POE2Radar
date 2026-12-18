@@ -1087,6 +1087,7 @@ public sealed class ApiServer : IDisposable
             e.ShowPathInWorld = Bool(root, "showPathInWorld", e.ShowPathInWorld);
             e.ShowPathOnMap = Bool(root, "showPathOnMap", e.ShowPathOnMap);
             e.ShowWarningRemnants = Bool(root, "showWarningRemnants", e.ShowWarningRemnants);
+            e.HideNavPathsInExpedition = Bool(root, "hideNavPathsInExpedition", e.HideNavPathsInExpedition);
 
             e.PlannedCircleColor = Col(root, "plannedCircleColor", e.PlannedCircleColor);
             e.PlacedCircleColor  = Col(root, "placedCircleColor",  e.PlacedCircleColor);
@@ -1101,6 +1102,7 @@ public sealed class ApiServer : IDisposable
             e.ChestMapsWeight           = Flt(root, "chestMapsWeight",           e.ChestMapsWeight,           0f, 20f);
             e.ChestUniquesWeight        = Flt(root, "chestUniquesWeight",        e.ChestUniquesWeight,        0f, 20f);
             e.ChestOtherWeight          = Flt(root, "chestOtherWeight",          e.ChestOtherWeight,          0f, 20f);
+            e.MonolithExWeight          = Flt(root, "monolithExWeight",          e.MonolithExWeight,          0f, 10f);
             e.LogbookCaveRunicMul       = Int(root, "logbookCaveRunicMul",       e.LogbookCaveRunicMul,       0, 20);
             e.LogbookCaveArtifactMul    = Int(root, "logbookCaveArtifactMul",    e.LogbookCaveArtifactMul,    0, 20);
             e.LogbookBossRunicMul       = Int(root, "logbookBossRunicMul",       e.LogbookBossRunicMul,       0, 30);

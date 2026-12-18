@@ -128,4 +128,18 @@ var solved = ExpeditionPlanner.SolveAsync(expSnap, null, expCfg).GetAwaiter().Ge
 Check(solved.Steps.Count == 3 && solved.TotalWarningsHit == 0 && solved.TotalScore >= orderRemnantFirst.TotalScore * 0.99,
     "Genetic solver avoids physical immune remnant and maximizes upside-boosted runic loot");
 
+// High-value far Monolith (222 ex, ~3 hops away) must pull the explosive chain to capture it
+var monoSnap = expSnap with
+{
+    TotalExplosives = 5,
+    RemainingExplosives = 5,
+    Targets = [
+        ..expSnap.Targets,
+        new(0x7F000001u, new(320, 100), new() { X = 3478, Y = 1087, Z = 0 }, Poe2Expedition.TargetKind.Monolith, "Expedition2Encounter", 222.0, "Perfect Jeweller's Orb"),
+    ],
+};
+var solvedMono = ExpeditionPlanner.SolveAsync(monoSnap, null, expCfg).GetAwaiter().GetResult();
+Check(solvedMono.TotalWarningsHit == 0 && solvedMono.TotalMonolithEx >= 220.0,
+    "High-value far Monolith (222 ex) pulls multi-explosive chain to capture it");
+
 Console.WriteLine("Exchange, Atlas, Monolith, Battlefield, and Expedition regression checks passed.");

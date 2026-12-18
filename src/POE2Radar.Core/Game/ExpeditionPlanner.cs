@@ -5,9 +5,11 @@ namespace POE2Radar.Core.Game;
 
 /// <summary>
 /// Pure-C# multi-threaded genetic path planner for PoE2 Expedition explosive placement, ported from
-/// <c>exApiTools/ExpeditionIcons</c> and adapted for PoE2's <c>ExpeditionRelicUpside*</c> /
-/// <c>ExpeditionRelicDownside*</c> remnant modifiers. Zero UI or Win32 dependencies so it is fully
-/// unit-testable.
+/// <c>exApiTools/ExpeditionIcons</c> and extended for PoE2 1.0:
+/// - <c>ExpeditionRelicUpside*</c> / <c>ExpeditionRelicDownside*</c> remnant modifiers
+/// - Value-weighted Runeshape Monolith targets (<c>ValueEx * MonolithExWeight</c>) inside Grand Expeditions
+/// - Obstacle- and warning-avoiding multi-target chain seeding so far high-value rewards (e.g. 200+ ex)
+///   are actively reached before polishing the full explosive chain via genetic mutations.
 /// </summary>
 public static class ExpeditionPlanner
 {
@@ -77,6 +79,7 @@ public static class ExpeditionPlanner
         public float ChestMapsWeight { get; init; } = 1.2f;
         public float ChestUniquesWeight { get; init; } = 1.0f;
         public float ChestOtherWeight { get; init; } = 0.8f;
+        public float MonolithExWeight { get; init; } = 0.5f;
         public int LogbookCaveRunicMul { get; init; } = 3;
         public int LogbookCaveArtifactMul { get; init; } = 3;
         public int LogbookBossRunicMul { get; init; } = 10;
@@ -97,7 +100,9 @@ public static class ExpeditionPlanner
         double RunningScore,
         int NewRemnants,
         int NewLoot,
-        int WarningHits);
+        int WarningHits,
+        double MonolithEx = 0,
+        string Note = "");
 
     public sealed record PlanResult(
         IReadOnlyList<PlannedStep> Steps,
@@ -106,7 +111,8 @@ public static class ExpeditionPlanner
         int Iterations,
         double ElapsedMs,
         bool Running,
-        IReadOnlyList<WarningPin> WarningRemnants);
+        IReadOnlyList<WarningPin> WarningRemnants,
+        double TotalMonolithEx = 0);
 
     public sealed record WarningPin(uint Id, NumVec2 Grid, Vector3 World, string Reason);
 
@@ -129,12 +135,19 @@ public static class ExpeditionPlanner
         float Y,
         bool IsMonster,
         bool IsRunic,
-        double BaseWeight);
+        bool IsMonolith,
+        double BaseWeight,
+        double ValueEx,
+        string Label);
+
+    private readonly record struct HighValueGoal(NumVec2 Grid, double Weight, int LootIdx);
 
     private sealed class Env
     {
         public required CompiledRelic[] Relics;
+        public required CompiledRelic[] WarnRelics;
         public required CompiledLoot[] Loot;
+        public required HighValueGoal[] HighValueGoals;
         public required WarningPin[] Warnings;
         public required (NumVec2 Grid, float Z)[] ZSamples;
         public required float Radius;
@@ -155,6 +168,18 @@ public static class ExpeditionPlanner
             int gx = (int)p.X, gy = (int)p.Y;
             if (gx < 0 || gy < 0 || gx >= t.Width || gy >= t.Height) return false;
             return t.Walkable[gy * t.Width + gx] > 0;
+        }
+
+        public bool HitsWarning(NumVec2 pos)
+        {
+            float padR = Radius + 1.5f;
+            float padRSq = padR * padR;
+            foreach (var w in WarnRelics)
+            {
+                float dx = w.X - pos.X, dy = w.Y - pos.Y;
+                if (dx * dx + dy * dy <= padRSq) return true;
+            }
+            return false;
         }
 
         public bool IsValidPlacement(NumVec2 prev, NumVec2 pos)
@@ -294,29 +319,51 @@ public static class ExpeditionPlanner
         }
 
         var loot = new List<CompiledLoot>(snap.Targets.Count + 16);
+        var highGoals = new List<HighValueGoal>();
         foreach (var t in snap.Targets)
         {
             zSamples.Add((t.Grid, t.World.Z));
             switch (t.Kind)
             {
+                case Poe2Expedition.TargetKind.Monolith:
+                {
+                    double w = t.ValueEx * Math.Max(0f, cfg.MonolithExWeight);
+                    if (w > 0.01)
+                    {
+                        int idx = loot.Count;
+                        loot.Add(new CompiledLoot(idx, t.Grid.X, t.Grid.Y, false, false, true, w, t.ValueEx, t.Label));
+                        if (t.ValueEx >= 8.0) highGoals.Add(new HighValueGoal(t.Grid, w, idx));
+                    }
+                    break;
+                }
                 case Poe2Expedition.TargetKind.RunicMonster:
-                    loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, true, true,
-                        snap.IsLogbook ? cfg.RunicMonsterLogbookWeight : cfg.RunicMonsterWeight));
+                    loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, true, true, false,
+                        snap.IsLogbook ? cfg.RunicMonsterLogbookWeight : cfg.RunicMonsterWeight, 0, ""));
                     break;
                 case Poe2Expedition.TargetKind.NormalMonster:
                     if (cfg.NormalMonsterWeight > 0f)
-                        loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, true, false, cfg.NormalMonsterWeight));
+                        loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, true, false, false, cfg.NormalMonsterWeight, 0, ""));
                     break;
                 case Poe2Expedition.TargetKind.Cave:
+                {
+                    int firstIdx = loot.Count;
+                    double caveW = cfg.LogbookCaveRunicMul * cfg.RunicMonsterLogbookWeight + cfg.LogbookCaveArtifactMul * cfg.ChestLeagueWeight;
                     for (int k = 0; k < cfg.LogbookCaveRunicMul; k++)
-                        loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, true, true, cfg.RunicMonsterLogbookWeight));
+                        loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, true, true, false, cfg.RunicMonsterLogbookWeight, 0, ""));
                     for (int k = 0; k < cfg.LogbookCaveArtifactMul; k++)
-                        loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, false, false, cfg.ChestLeagueWeight));
+                        loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, false, false, false, cfg.ChestLeagueWeight, 0, ""));
+                    if (caveW >= 6.0) highGoals.Add(new HighValueGoal(t.Grid, caveW, firstIdx));
                     break;
+                }
                 case Poe2Expedition.TargetKind.Boss:
+                {
+                    int firstIdx = loot.Count;
+                    double bossW = cfg.LogbookBossRunicMul * cfg.RunicMonsterLogbookWeight;
                     for (int k = 0; k < cfg.LogbookBossRunicMul; k++)
-                        loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, true, true, cfg.RunicMonsterLogbookWeight));
+                        loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, true, true, false, cfg.RunicMonsterLogbookWeight, 0, ""));
+                    if (bossW >= 6.0) highGoals.Add(new HighValueGoal(t.Grid, bossW, firstIdx));
                     break;
+                }
                 default:
                     float cw = t.Kind switch
                     {
@@ -327,19 +374,21 @@ public static class ExpeditionPlanner
                         _                                       => cfg.ChestOtherWeight,
                     };
                     if (cw > 0f)
-                        loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, false, false, cw));
+                        loot.Add(new CompiledLoot(loot.Count, t.Grid.X, t.Grid.Y, false, false, false, cw, 0, ""));
                     break;
             }
         }
 
-        // Conservative 10x10 exclusion footprint centered around the detonator.
+        highGoals.Sort((a, b) => b.Weight.CompareTo(a.Weight));
         var exclMin = new NumVec2(snap.DetonatorGrid.X - 6f, snap.DetonatorGrid.Y - 6f);
         var exclMax = new NumVec2(snap.DetonatorGrid.X + 6f, snap.DetonatorGrid.Y + 6f);
 
         return new Env
         {
             Relics = relics.ToArray(),
+            WarnRelics = relics.Where(r => r.IsWarning).ToArray(),
             Loot = loot.ToArray(),
+            HighValueGoals = highGoals.ToArray(),
             Warnings = warnings.ToArray(),
             ZSamples = zSamples.ToArray(),
             Radius = radius,
@@ -403,14 +452,16 @@ public static class ExpeditionPlanner
                 {
                     lootHit[i] = true;
                     var item = loot[i];
-                    score += item.IsMonster
-                        ? item.BaseWeight * monFactor * (item.IsRunic ? runicDup : 1.0)
-                        : item.BaseWeight * chestFactor;
+                    if (item.IsMonolith)
+                        score += item.BaseWeight; // Fixed ex-valued reward (not distorted by monster/chest remnant multipliers)
+                    else if (item.IsMonster)
+                        score += item.BaseWeight * monFactor * (item.IsRunic ? runicDup : 1.0);
+                    else
+                        score += item.BaseWeight * chestFactor;
                 }
             }
         }
 
-        // Strongly penalize touching any warning remnant (even on the last explosive after scoring).
         if (warningsHit > 0) score -= warningsHit * 1000.0;
         return score;
     }
@@ -420,7 +471,7 @@ public static class ExpeditionPlanner
         var relicHit = new bool[env.Relics.Length];
         var lootHit = new bool[env.Loot.Length];
         var steps = new List<PlannedStep>(path.Count);
-        double runningScore = 0.0;
+        double runningScore = 0.0, totalMonoEx = 0.0;
         bool poisoned = false;
         int totalWarn = 0;
         double mMult = 1.0, mInc = 0.0, cMult = 1.0, cInc = 0.0, runicDup = 1.0;
@@ -429,6 +480,9 @@ public static class ExpeditionPlanner
         {
             var pt = path[p];
             int newRel = 0, newLoot = 0, stepWarn = 0;
+            double stepMonoEx = 0.0;
+            var notes = new List<string>(2);
+
             for (int i = 0; i < env.Relics.Length; i++)
             {
                 if (relicHit[i]) continue;
@@ -461,18 +515,136 @@ public static class ExpeditionPlanner
                         lootHit[i] = true;
                         newLoot++;
                         var item = env.Loot[i];
-                        local += item.IsMonster
-                            ? item.BaseWeight * monFactor * (item.IsRunic ? runicDup : 1.0)
-                            : item.BaseWeight * chestFactor;
+                        if (item.IsMonolith)
+                        {
+                            local += item.BaseWeight;
+                            stepMonoEx += item.ValueEx;
+                            totalMonoEx += item.ValueEx;
+                            notes.Add(string.IsNullOrEmpty(item.Label)
+                                ? $"{Math.Round(item.ValueEx)} ex Monolith"
+                                : $"{Math.Round(item.ValueEx)} ex {item.Label}");
+                        }
+                        else if (item.IsMonster)
+                            local += item.BaseWeight * monFactor * (item.IsRunic ? runicDup : 1.0);
+                        else
+                            local += item.BaseWeight * chestFactor;
                     }
                 }
             }
 
             runningScore += local;
-            steps.Add(new PlannedStep(p + 1, pt, env.ToWorld(pt), local, runningScore, newRel, newLoot, stepWarn));
+            steps.Add(new PlannedStep(p + 1, pt, env.ToWorld(pt), local, runningScore, newRel, newLoot, stepWarn,
+                stepMonoEx, notes.Count > 0 ? string.Join(" + ", notes) : ""));
         }
 
-        return new PlanResult(steps, runningScore, totalWarn, iterations, elapsedMs, running, env.Warnings);
+        return new PlanResult(steps, runningScore, totalWarn, iterations, elapsedMs, running, env.Warnings, totalMonoEx);
+    }
+
+    // ── obstacle- & warning-avoiding steering + multi-goal chain seeding ─────────────────────────
+
+    private static readonly float[] DetourAnglesDeg = { 0f, 15f, -15f, 30f, -30f, 48f, -48f, 68f, -68f, 90f, -90f };
+    private static readonly float[] StepScales = { 0.94f, 0.78f, 0.62f, 0.45f };
+
+    private static bool TryStepToward(NumVec2 cur, NumVec2 goal, Env env, out NumVec2 next)
+    {
+        next = cur;
+        var diff = goal - cur;
+        float dist = diff.Length();
+        if (dist < 1f) return false;
+
+        // If goal is directly reachable within range, try landing cleanly on or near it (avoiding warnings/walls).
+        if (dist <= env.Range)
+        {
+            var direct = RoundPt(goal);
+            if (env.IsValidPlacement(cur, direct) && !env.HitsWarning(direct))
+            { next = direct; return true; }
+            // Try offsetting slightly within blast radius of goal (e.g. if goal itself sits on an unwalkable prop or near a warning).
+            for (int deg = 0; deg < 360; deg += 30)
+            {
+                var (sin, cos) = MathF.SinCos(deg * MathF.PI / 180f);
+                var cand = RoundPt(new NumVec2(goal.X + cos * (env.Radius * 0.65f), goal.Y + sin * (env.Radius * 0.65f)));
+                if (env.IsValidPlacement(cur, cand) && !env.HitsWarning(cand))
+                { next = cand; return true; }
+            }
+        }
+
+        float baseAngle = MathF.Atan2(diff.Y, diff.X);
+        foreach (var scale in StepScales)
+        {
+            float step = MathF.Min(dist, env.Range * scale);
+            if (step < 8f) continue;
+            foreach (var deg in DetourAnglesDeg)
+            {
+                float a = baseAngle + deg * (MathF.PI / 180f);
+                var (sin, cos) = MathF.SinCos(a);
+                var cand = RoundPt(new NumVec2(cur.X + cos * step, cur.Y + sin * step));
+                if (env.IsValidPlacement(cur, cand) && !env.HitsWarning(cand))
+                {
+                    next = cand;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static List<NumVec2> BuildHighValueChainPath(Env env, Random? rng, bool randomizedOrder)
+    {
+        var path = new List<NumVec2>(env.MaxExplosions);
+        var visited = new bool[env.HighValueGoals.Length];
+        var cur = env.Start;
+
+        int maxChains = Math.Min(env.HighValueGoals.Length, 8);
+        for (int chain = 0; chain < maxChains && path.Count < env.MaxExplosions; chain++)
+        {
+            int rem = env.MaxExplosions - path.Count;
+            // Pick next unvisited high-value goal that is realistically reachable in remaining explosives.
+            int chosen = -1;
+            double bestMetric = double.NegativeInfinity;
+            var candidates = new List<(int idx, double metric)>();
+
+            for (int i = 0; i < env.HighValueGoals.Length; i++)
+            {
+                if (visited[i]) continue;
+                var g = env.HighValueGoals[i];
+                // Skip if already covered by an existing point in path
+                bool covered = false;
+                for (int p = 0; p < path.Count; p++)
+                    if (NumVec2.DistanceSquared(path[p], g.Grid) <= env.RadiusSq) { covered = true; break; }
+                if (covered) { visited[i] = true; continue; }
+
+                float dist = NumVec2.Distance(cur, g.Grid);
+                int minHops = Math.Max(1, (int)MathF.Ceiling(MathF.Max(0f, dist - env.Radius) / (env.Range * 0.85f)));
+                if (minHops > rem) continue;
+
+                double metric = g.Weight / Math.Pow(minHops, 0.75);
+                if (randomizedOrder && rng != null) metric *= 0.4 + rng.NextDouble() * 1.2;
+                candidates.Add((i, metric));
+                if (metric > bestMetric) { bestMetric = metric; chosen = i; }
+            }
+
+            if (chosen < 0) break;
+            visited[chosen] = true;
+            var goal = env.HighValueGoals[chosen].Grid;
+
+            int guard = 0;
+            while (path.Count < env.MaxExplosions && guard++ < rem &&
+                   NumVec2.DistanceSquared(cur, goal) > env.RadiusSq)
+            {
+                if (!TryStepToward(cur, goal, env, out var next)) break;
+                path.Add(next);
+                cur = next;
+            }
+        }
+
+        // Fill any remaining explosives with safe random walk steps
+        var fillRng = rng ?? Random.Shared;
+        while (path.Count < env.MaxExplosions)
+        {
+            cur = NextValidPosition(cur, cur, env.Range, env, fillRng, avoidWarnings: true);
+            path.Add(cur);
+        }
+        return path;
     }
 
     // ── genetic operators (ported from ExpeditionIcons PathPlanner) ──────────────────────────────
@@ -496,23 +668,31 @@ public static class ExpeditionPlanner
         return pt;
     }
 
-    private static NumVec2 NextValidPosition(NumVec2 origin, NumVec2 prev, float radius, Env env, Random rng)
+    private static NumVec2 NextValidPosition(NumVec2 origin, NumVec2 prev, float radius, Env env, Random rng, bool avoidWarnings = false)
     {
         float r = radius;
+        NumVec2 fallback = origin;
+        bool hasFallback = false;
         for (int i = 0; i < 64; i++)
         {
             var cand = RandomPointInCircle(origin, r, rng);
-            if (env.IsValidPlacement(prev, cand)) return cand;
+            if (env.IsValidPlacement(prev, cand))
+            {
+                if (!avoidWarnings || !env.HitsWarning(cand)) return cand;
+                if (!hasFallback) { fallback = cand; hasFallback = true; }
+            }
             r *= 0.96f;
         }
-        return origin;
+        return hasFallback ? fallback : origin;
     }
 
     private static List<NumVec2> BuildInitialPath(Env env, Random rng)
     {
-        var path = new List<NumVec2>(env.MaxExplosions);
+        // When high-value goals (priced monoliths, caves, bosses) exist, seed 60% of paths via multi-goal value chains!
+        if (env.HighValueGoals.Length > 0 && rng.Next(10) < 6)
+            return BuildHighValueChainPath(env, rng, randomizedOrder: rng.Next(5) != 0);
 
-        // 50% of seeds steer first toward a random beneficial remnant (or target) so multipliers stack early.
+        var path = new List<NumVec2>(env.MaxExplosions);
         var goodRelics = env.Relics.Where(r => !r.IsWarning).ToArray();
         if (rng.Next(2) != 0 && (goodRelics.Length > 0 || env.Loot.Length > 0))
         {
@@ -528,28 +708,21 @@ public static class ExpeditionPlanner
                 goal = new NumVec2(l.X, l.Y);
             }
 
-            float stepRange = env.Range * 0.9f;
             var cur = env.Start;
             int guard = 0;
-            while (path.Count < env.MaxExplosions && guard++ < env.MaxExplosions)
+            while (path.Count < env.MaxExplosions && guard++ < env.MaxExplosions &&
+                   NumVec2.DistanceSquared(cur, goal) > env.RadiusSq)
             {
-                var diff = goal - cur;
-                float dist = diff.Length();
-                var next = dist < stepRange
-                    ? RoundPt(goal)
-                    : RoundPt(cur + diff * (stepRange / dist));
-                var prev = path.Count > 0 ? path[^1] : env.Start;
-                if (!env.IsValidPlacement(prev, next)) break;
+                if (!TryStepToward(cur, goal, env, out var next)) break;
                 path.Add(next);
                 cur = next;
-                if (NumVec2.DistanceSquared(cur, goal) <= env.RadiusSq) break;
             }
         }
 
         var pt = path.Count > 0 ? path[^1] : env.Start;
         while (path.Count < env.MaxExplosions)
         {
-            pt = NextValidPosition(pt, pt, env.Range, env, rng);
+            pt = NextValidPosition(pt, pt, env.Range, env, rng, avoidWarnings: true);
             path.Add(pt);
         }
         return path;
@@ -572,11 +745,11 @@ public static class ExpeditionPlanner
             for (int t = 0; t < 10; t++)
             {
                 if (rng.Next(2) == 0)
-                    cand = NextValidPosition(prev, prev, env.Range, env, rng);
+                    cand = NextValidPosition(prev, prev, env.Range, env, rng, avoidWarnings: true);
                 else
                 {
                     float moveR = MathF.Max(env.Range - NumVec2.Distance(prev, cur), env.Range * 0.2f);
-                    cand = NextValidPosition(cur, prev, moveR, env, rng);
+                    cand = NextValidPosition(cur, prev, moveR, env, rng, avoidWarnings: true);
                 }
                 ok = env.IsValidPlacement(prev, cand) &&
                      (idx == path.Count - 1 || env.IsValidPlacement(cand, path[idx + 1]));
@@ -610,7 +783,7 @@ public static class ExpeditionPlanner
             if (env.IsValidPlacement(path[idx - 1], path[idx + 1]))
             {
                 path.RemoveAt(idx);
-                path.Add(NextValidPosition(path[^1], path[^1], env.Range, env, rng));
+                path.Add(NextValidPosition(path[^1], path[^1], env.Range, env, rng, avoidWarnings: true));
                 return true;
             }
         }
@@ -677,6 +850,7 @@ public static class ExpeditionPlanner
         var tasks = new Task[threads];
         for (int t = 0; t < threads; t++)
         {
+            int threadIdx = t;
             int seed = HashCode.Combine(Environment.TickCount, t, snap.Targets.Count, snap.Remnants.Count);
             tasks[t] = Task.Run(() =>
             {
@@ -685,7 +859,10 @@ public static class ExpeditionPlanner
                 var lootHit = new bool[env.Loot.Length];
 
                 var batch = new List<List<NumVec2>>(popSize * 2);
-                for (int i = 0; i < popSize * 2; i++) batch.Add(BuildInitialPath(env, rng));
+                // Seed deterministic greedy high-value chain on thread 0 so top monoliths are targeted from iteration 0.
+                if (threadIdx == 0 && env.HighValueGoals.Length > 0)
+                    batch.Add(BuildHighValueChainPath(env, rng, randomizedOrder: false));
+                while (batch.Count < popSize * 2) batch.Add(BuildInitialPath(env, rng));
 
                 List<NumVec2> bestPath = batch[0];
                 double bestScore = ScoreFast(bestPath, env, relicHit, lootHit);

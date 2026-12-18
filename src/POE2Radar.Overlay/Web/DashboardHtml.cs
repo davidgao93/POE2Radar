@@ -572,6 +572,8 @@ internal static class DashboardHtml
               <span class="trow-ctl"><input type="color" class="i-color" data-expc="mapPathColor"><label class="sw"><input type="checkbox" data-exp="showPathOnMap"><span class="track"></span><span class="knob"></span></label></span></div>
             <div class="row"><div class="rl">Red X on bricking remnants<small>shows why the path curves away</small></div>
               <label class="sw"><input type="checkbox" data-exp="showWarningRemnants"><span class="track"></span><span class="knob"></span></label></div>
+            <div class="row"><div class="rl">Hide A* nav lines in Grand Expeditions<small>keeps monolith reward values visible without path clutter</small></div>
+              <label class="sw"><input type="checkbox" data-exp="hideNavPathsInExpedition"><span class="track"></span><span class="knob"></span></label></div>
             <div class="row"><div class="rl">Explosives override<small>0 = auto-read from HUD</small></div>
               <input class="numin" type="number" step="1" min="0" max="40" data-expn="explosivesOverride"></div>
             <div class="row"><div class="rl">Radius override (grid)<small>0 = auto (30 + area %)</small></div>
@@ -586,6 +588,7 @@ internal static class DashboardHtml
 
           <div class="card">
             <h3>Target Weights</h3>
+            <div class="row"><div class="rl">Monolith value weight (per 1 ex)<small>high-value monoliths (e.g. 222 ex) pull the explosive path</small></div><input class="numin" type="number" step="0.1" min="0" max="10" data-expn="monolithExWeight"></div>
             <div class="row"><div class="rl">Runic Monster (map)</div><input class="numin" type="number" step="0.1" min="0" max="20" data-expn="runicMonsterWeight"></div>
             <div class="row"><div class="rl">Runic Monster (logbook)</div><input class="numin" type="number" step="0.1" min="0" max="20" data-expn="runicMonsterLogbookWeight"></div>
             <div class="row"><div class="rl">Normal Monster</div><input class="numin" type="number" step="0.1" min="0" max="10" data-expn="normalMonsterWeight"></div>
@@ -1779,6 +1782,7 @@ function renderExpeditionLive(){
         chip('Remnants', d.remnantCount) +
         chip('Runic', d.runicCount, '#73a6ff') +
         chip('Chests', d.chestCount, '#e6c84d') +
+        (d.monolithCount ? chip('Monoliths', d.monolithCount+' ('+Math.round(d.monolithTotalEx)+' ex)', '#66e066') : '') +
         (d.caveCount ? chip('Caves', d.caveCount, '#66e066') : '') +
         (d.bossCount ? chip('Boss', d.bossCount, '#ff7300') : '') +
         (d.warningCount ? chip('Avoid (Red X)', d.warningCount, '#ff6666') : '');
@@ -1788,9 +1792,11 @@ function renderExpeditionLive(){
   const sw = $('#expStepsWrap'), tbl = $('#expStepsTbl'), hdr = $('#expScoreHdr');
   if(d.plan && d.plan.steps && d.plan.steps.length){
     sw.hidden = false;
-    hdr.innerHTML = 'Best Score: <b style="color:#66e066">'+d.plan.totalScore.toFixed(2)+'</b> · '+d.plan.iterations+' iters · '+(d.plan.elapsedMs/1000).toFixed(1)+'s'
+    hdr.innerHTML = 'Best Score: <b style="color:#66e066">'+d.plan.totalScore.toFixed(2)+'</b>'
+      + (d.plan.totalMonolithEx>0 ? ' · Captured Monoliths: <b style="color:#ffd24d">'+Math.round(d.plan.totalMonolithEx)+' ex</b>' : '')
+      + ' · '+d.plan.iterations+' iters · '+(d.plan.elapsedMs/1000).toFixed(1)+'s'
       + (d.plan.warningsHit>0 ? ' · <b style="color:#ff6666">WARNING: '+d.plan.warningsHit+' avoided remnant(s) hit</b>' : ' · <span style="color:#66e066">0 warnings hit</span>');
-    tbl.innerHTML = '<tr style="border-bottom:1px solid var(--border);opacity:.7;text-align:left"><th>#</th><th>Grid</th><th>+Score</th><th>Running</th><th>+Remnants</th><th>+Loot</th><th>Warn</th></tr>'
+    tbl.innerHTML = '<tr style="border-bottom:1px solid var(--border);opacity:.7;text-align:left"><th>#</th><th>Grid</th><th>+Score</th><th>Running</th><th>+Rem</th><th>+Loot</th><th>Warn</th><th>High-Value Capture</th></tr>'
       + d.plan.steps.map(s=>'<tr style="border-bottom:1px solid rgba(255,255,255,.05)">'
         +'<td style="padding:3px 6px;color:#ffd24d">#'+s.index+'</td>'
         +'<td style="padding:3px 6px">('+s.x+','+s.y+')</td>'
@@ -1798,7 +1804,8 @@ function renderExpeditionLive(){
         +'<td style="padding:3px 6px">'+s.runningScore.toFixed(2)+'</td>'
         +'<td style="padding:3px 6px">'+(s.newRemnants||'-')+'</td>'
         +'<td style="padding:3px 6px">'+(s.newLoot||'-')+'</td>'
-        +'<td style="padding:3px 6px;color:'+(s.warnings?'#ff5555':'inherit')+'">'+(s.warnings||'-')+'</td></tr>').join('');
+        +'<td style="padding:3px 6px;color:'+(s.warnings?'#ff5555':'inherit')+'">'+(s.warnings||'-')+'</td>'
+        +'<td style="padding:3px 6px;color:#ffd24d">'+esc(s.note||'')+'</td></tr>').join('');
   } else { sw.hidden = true; }
 
   const rw = $('#expRemnantsWrap'), rl = $('#expRemnantsList');
