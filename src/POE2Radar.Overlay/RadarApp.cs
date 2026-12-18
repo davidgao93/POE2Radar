@@ -36,6 +36,7 @@ public sealed class RadarApp : IDisposable
     private readonly Poe2Atlas _atlas;
     private readonly Poe2Runeforge _runeforge;    // world thread (reads the rune-crafting reward panel)
     private readonly Poe2CurrencyExchange _exchange; // world thread (reads the currency-exchange order book)
+    private readonly Poe2Battlefield _battlefield; // world thread (reads the Conquerors battlefield planning screen)
     private readonly OverlayWindow _window;
     private readonly OverlayRenderer _renderer;
     private readonly ApiServer _api;
@@ -95,6 +96,13 @@ public sealed class RadarApp : IDisposable
         public static readonly ExchangeRender Closed = new(false, Array.Empty<ExchangeRow>(), Array.Empty<ExchangeRow>(), "", 0, "", 0f, 0f, false);
     }
     private volatile ExchangeRender _exchangeRender = ExchangeRender.Closed;
+
+    // ── Conquerors Battlefield placement advisor: same lock-free published-record idiom. ──
+    private sealed record BattlefieldRender(bool Open, BattlefieldAdvisor.Plan? Plan, bool Collapsed)
+    {
+        public static readonly BattlefieldRender Closed = new(false, null, false);
+    }
+    private volatile BattlefieldRender _battlefieldRender = BattlefieldRender.Closed;
 
     // ── Ritual tribute-shop priced-reward labels: same lock-free published-record idiom. Built on the world
     //    thread (read the 5 reward tiles' item entities + price each), drawn by the render thread on each tile.
@@ -300,6 +308,7 @@ public sealed class RadarApp : IDisposable
         _atlas = new Poe2Atlas(reader);
         _runeforge = new Poe2Runeforge(reader);   // world-thread reader stack
         _exchange = new Poe2CurrencyExchange(reader); // world-thread reader stack (same as _runeforge)
+        _battlefield = new Poe2Battlefield(reader);   // world-thread reader stack (Conquerors battlefield)
         _window = OverlayWindow.Create();
         _renderer = new OverlayRenderer(_window);
         // Clicking a legend row toggles that landmark in the path selection. Purely local UI — the
@@ -566,6 +575,14 @@ public sealed class RadarApp : IDisposable
                 Console.WriteLine("Ground items: broadened category set to the full high-value default.");
             }
             _settings.GroundDefaultsV2 = true; _settings.Save();
+        }
+        if (!_settings.GroundForgemarksSeeded)
+        {
+            var cats = _settings.GroundItems.Categories ??= new List<string>();
+            if (!cats.Contains("Forgemarks", StringComparer.OrdinalIgnoreCase))
+                cats.Add("Forgemarks");
+            _settings.GroundForgemarksSeeded = true;
+            _settings.Save();
         }
         // One-time: bump monster Magic/Rare/Unique rule sizes — the Fang/Claw/Skull glyphs are far less
         // legible than the old flat shapes at the same radar size. Only retouches a rule still on its OLD
@@ -846,10 +863,11 @@ public sealed class RadarApp : IDisposable
                 ? _priceBook.TryByArt(r.Art)
                 : (r.Name is { Length: > 0 } nm ? _priceBook.TryByName(nm) : null);
             if (pr is not { } p) continue;                       // unknown reward → no label
-            var text = _priceBook.Format(p.Exalted);
+            var totalEx = p.Exalted * Math.Max(1, r.Stack);
+            var text = _priceBook.Format(totalEx);
             // Value tier (absolute Exalted): ≥5 ex green, <0.5 ex dim red, else amber (same palette as runeforge).
-            var color = p.Exalted >= 5.0 ? 0xFF66E066u : p.Exalted < 0.5 ? 0xFFE06666u : 0xFFE6C84Du;
-            labels.Add(new RitualLabel(r.X, r.Y, r.W, r.H, text, color, p.Exalted >= cfg.HighlightMinEx));
+            var color = totalEx >= 5.0 ? 0xFF66E066u : totalEx < 0.5 ? 0xFFE06666u : 0xFFE6C84Du;
+            labels.Add(new RitualLabel(r.X, r.Y, r.W, r.H, text, color, totalEx >= cfg.HighlightMinEx));
         }
         _ritualRender = new RitualRender(labels.Count > 0, labels);
     }
@@ -1035,6 +1053,7 @@ public sealed class RadarApp : IDisposable
         var player = NumVec2.Zero;
         POE2Radar.Core.Game.Vector3? playerWorld = null;   // live player feet (incl. Z) for the world-ground route anchor
         var map = default(Poe2Live.MapUi);
+        float[]? bfCamMatrix = null;
         // Atlas routes/markers re-read per frame (positions from node elements) so they track pan at full FPS.
         NumVec2? atlasStart = null, atlasEnd = null, atlasCurrent = null;
         List<NumVec2>? atlasRoute = null;
@@ -1046,6 +1065,7 @@ public sealed class RadarApp : IDisposable
         var ar = _atlasRender;
         var rr = _runeRender;
         var ex = _exchangeRender;
+        var bf = _battlefieldRender;
         var rit = _ritualRender;
         var mr = _monoRender;
         var lt = _lootTags;
@@ -1063,6 +1083,7 @@ public sealed class RadarApp : IDisposable
             // pointer changes (i.e. once per session), not every render frame.
             if (localPlayer != _charNameFor) { _charNameFor = localPlayer; _charName = _liveRender.PlayerName(localPlayer); }
             _cameraMatrix = _liveRender.CameraMatrix(inGameState);
+            if (bf.Open) bfCamMatrix = _liveRender.BattlefieldCameraMatrix(inGameState);
             TickAutoFlask(localPlayer);
 
             // Refresh each HP-bar mob's live position + HP from the world tick's spec (which captured the
@@ -1253,7 +1274,10 @@ public sealed class RadarApp : IDisposable
             ExchangeFillNote: ex.Open ? ex.FillNote : null,
             ExchangePanelX: ex.Open ? ex.PanelX : 0f,
             ExchangePanelY: ex.Open ? ex.PanelY : 0f,
-            ExchangeCollapsed: ex.Open && ex.Collapsed);
+            ExchangeCollapsed: ex.Open && ex.Collapsed,
+            BattlefieldPlan: bf.Open ? bf.Plan : null,
+            BattlefieldCollapsed: bf.Open && bf.Collapsed,
+            BattlefieldCameraMatrix: bf.Open ? bfCamMatrix : null);
         // The overlay is only visible while PoE2 is foreground (Render draws nothing otherwise). Skip
         // the whole draw + UpdateLayeredWindow blit when unfocused — but render once on the focus-loss
         // transition so the last visible frame is cleared rather than left frozen on screen.
@@ -1380,6 +1404,9 @@ public sealed class RadarApp : IDisposable
         // Book.Closed without resolving). Publishes its own _exchangeRender bundle.
         UpdateCurrencyExchange(inGameState);
 
+        // Conquerors Battlefield planning advisor — cheap when closed; solves optimal 4x2 placement when open.
+        UpdateBattlefield(inGameState);
+
         // Loot-tag value chips — throttled, invisible-subtree-pruned UI scan; matches tag text → price.
         // Publishes its own _lootTags bundle (render thread re-reads each tag's live rect).
         UpdateLootTags(inGameState);
@@ -1502,6 +1529,36 @@ public sealed class RadarApp : IDisposable
             _settings.CurrencyExchange.Collapsed = !_settings.CurrencyExchange.Collapsed;
             _settings.Save();
         }
+        else if (action == "bf-collapse")
+        {
+            _settings.Battlefield.Collapsed = !_settings.Battlefield.Collapsed;
+            _settings.Save();
+        }
+        else if (action == "bf-siege")
+        {
+            _settings.Battlefield.ReserveSiege = !_settings.Battlefield.ReserveSiege;
+            _settings.Save();
+        }
+    }
+
+    private void UpdateBattlefield(nint inGameState)
+    {
+        var cfg = _settings.Battlefield;
+        if (!cfg.Enabled)
+        {
+            if (!ReferenceEquals(_battlefieldRender, BattlefieldRender.Closed))
+                _battlefieldRender = BattlefieldRender.Closed;
+            return;
+        }
+        var snap = _battlefield.Read(inGameState, _window.Width, _window.Height);
+        if (!snap.Open || snap.PlayerSlots.Count == 0)
+        {
+            if (!ReferenceEquals(_battlefieldRender, BattlefieldRender.Closed))
+                _battlefieldRender = BattlefieldRender.Closed;
+            return;
+        }
+        var plan = BattlefieldAdvisor.Solve(snap, reserveSiege: cfg.ReserveSiege || snap.SiegeAvailable);
+        _battlefieldRender = new BattlefieldRender(true, plan, cfg.Collapsed);
     }
 
     /// <summary>Decide which monsters get an HP bar and precompute each bar's style (width + packed
@@ -1606,6 +1663,7 @@ public sealed class RadarApp : IDisposable
         {
             "PrecursorTablets" => "Tablets",
             "Currency"   => "Currency",
+            "Forgemarks" => "Forgemarks",
             "Runes"      => "Runes",
             "SoulCores"  => "SoulCores",
             "Essences"   => "Essences",
@@ -2390,7 +2448,7 @@ public sealed class RadarApp : IDisposable
                 .OrderBy(g => g.Key).Select(g => new { tag = g.Key, count = g.Count() }),
             // Map-archetype KINDS present (Citadel / Boss / Tower / Unique / Merchant) — first-class track
             // targets (improvement 3): tracking "Tower" rings/routes EVERY tower without listing each name.
-            allKinds = nodes.Select(n => n.Kind).Concat(new[] { "Castle", "Citadel" })
+            allKinds = nodes.Select(n => n.Kind).Concat(new[] { "Castle", "Citadel", Poe2Atlas.UsableOutpostKind })
                 .Where(k => !string.IsNullOrEmpty(k) && k != "Normal").Distinct()
                 .Select(k => new { tag = k, count = nodes.Count(n => n.Kind == k) }).OrderByDescending(k => k.count),
             // maps.json classification tokens (#7): the map TYPE (e.g. "unique") + cross-cutting TAGS
@@ -2486,6 +2544,16 @@ public sealed class RadarApp : IDisposable
             changed = true;
         }
 
+        if (!_settings.AtlasOutpostsSeeded)
+        {
+            var hl = _settings.AtlasHighlightTags ??= new();
+            if (!hl.Contains(Poe2Atlas.UsableOutpostKind, StringComparer.OrdinalIgnoreCase))
+                hl.Add(Poe2Atlas.UsableOutpostKind);
+            _settings.AtlasHighlightColors.TryAdd(Poe2Atlas.UsableOutpostKind, "#3dd68c");
+            _settings.AtlasOutpostsSeeded = true;
+            changed = true;
+        }
+
         if (!_settings.AtlasTargetsSeeded)
         {
             // Resolve each built-in MapId to its live display name so the rules are dashboard-editable.
@@ -2576,10 +2644,14 @@ public sealed class RadarApp : IDisposable
         // resolution finishes so all default highlights get seeded first.)
         float pscale = (_window.Height > 0 ? _window.Height / 1600f : 0.675f) * (_atlasZoom > 0.01f ? _atlasZoom : 0.85f);
         double cxSum = 0, cySum = 0; int onCount = 0; float vw = _window.Width, vh = _window.Height; const float vm = 80f;
+        long stateSig = 0;
         foreach (var n in nodes)
         {
             float sx = n.X * pscale, sy = n.Y * pscale;
             if (sx > vm && sx < vw - vm && sy > vm && sy < vh - vm) { cxSum += n.X; cySum += n.Y; onCount++; }
+            // Track live node state flips (e.g. consuming a Recruitment Outpost) even when the view doesn't pan.
+            if (n.State != 0)
+                stateSig ^= ((long)n.GridX * 73856093L) ^ ((long)n.GridY * 19349663L) ^ ((long)n.State << 40);
         }
         long viewSig = onCount == 0 ? 0
             : (long)Math.Round(cxSum / onCount) * 73856093L
@@ -2591,7 +2663,7 @@ public sealed class RadarApp : IDisposable
             ^ ((long)(_settings.AtlasArrowTags?.Count ?? 0) << 28)
             ^ ((long)sel.Count << 36)
             ^ (_settings.AtlasDrawAll ? 1L << 44 : 0L);
-        long sig = viewSig * 2654435761L ^ inputSig;
+        long sig = viewSig * 2654435761L ^ inputSig ^ stateSig;
         sig = sig * 1000003L ^ (curGrid?.GetHashCode() ?? 0);                       // re-solve routes as the player moves
         sig = sig * 1000003L ^ (_settings.AtlasAutoRoute ? 1L : 0L) ^ ((long)_settings.AtlasAutoRouteMaxHops << 1);
         sig = sig * 1000003L ^ (long)(_settings.AtlasNavTags?.Count ?? 0);          // re-solve when the nav set changes

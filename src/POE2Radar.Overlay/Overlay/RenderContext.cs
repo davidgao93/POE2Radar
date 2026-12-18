@@ -232,4 +232,8 @@ public sealed record RenderContext(
     string? ExchangeFillNote = null,   // the recommended-sale-ratio headline for that quantity
     float ExchangePanelX = 0f,         // exchange-window screen rect top-left (pin anchor; 0 = default corner)
     float ExchangePanelY = 0f,
-    bool ExchangeCollapsed = false);   // card shrunk to a small "expand" tab
+    bool ExchangeCollapsed = false,    // card shrunk to a small "expand" tab
+    // ── Conquerors Battlefield placement advisor (screen-space, shown only when Battlefield is open). ──
+    BattlefieldAdvisor.Plan? BattlefieldPlan = null,
+    bool BattlefieldCollapsed = false,
+    float[]? BattlefieldCameraMatrix = null);

@@ -14,6 +14,14 @@ public sealed class Poe2Atlas
     /// (the WorldAreas row index), and the address of its parsed runtime object.</summary>
     public readonly record struct MapType(int Id, string Code, string Name, string Kind, long ParsedObj, long IdStr);
 
+    public const string RecruitmentOutpostCode = "Conquerors_Endgame_Recruit";
+    public const string UsableOutpostKind = "Usable Outpost";
+
+    /// <summary>True when a Recruitment Outpost is connected to a completed Atlas node (accessible)
+    /// and has not yet been consumed (completed).</summary>
+    public static bool IsUsableRecruitmentOutpost(string code, bool accessible, bool completed)
+        => string.Equals(code, RecruitmentOutpostCode, StringComparison.Ordinal) && accessible && !completed;
+
     /// <summary>Archetype class derived from the code — drives "valuable map" filtering. (Per-node rolled
     /// content like a boss modifier isn't reachable; this is the map TYPE's inherent class.)</summary>
     public static string Classify(string code)
@@ -248,7 +256,9 @@ public sealed class Poe2Atlas
                 if (resolveBudget > 0) { resolved = ResolveTags(el); _tagCache[el] = resolved; resolveBudget--; }
                 else { resolved = ("", "", NoTags, default); allCached = false; } // budget spent — retried next call (not cached)
             }
-            var kind = Classify(resolved.code);   // map-archetype class (Citadel/Boss/Tower/Unique/Merchant/Normal) — first-class track target
+            var kind = IsUsableRecruitmentOutpost(resolved.code, accessible, completed)
+                ? UsableOutpostKind
+                : Classify(resolved.code);        // map-archetype class (Castle/Citadel/Boss/Tower/Unique/Merchant/Usable Outpost/Normal)
             var meta = resolved.meta;             // offline maps.json classification (type/group/tags); default when unmapped
             outNodes.Add(new AtlasNodeLive(el, id, content, state, biome, flags, 0, x, y, w, h, scale, visible, 0, gridX, gridY, resolved.map, resolved.code, resolved.content, accessible, completed, kind,
                 meta.Type ?? "", meta.Group ?? "", meta.Tags ?? NoTags));

@@ -136,6 +136,7 @@ public sealed class OverlayRenderer : IDisposable
                 DrawHoverPrice(rt, ctx);               // price chip beside the hovered item's tooltip (screen-space)
                 DrawMonolithPanel(rt, ctx);            // nearby-monolith reward list (screen-space)
                 DrawCurrencyExchange(rt, ctx);         // currency-exchange order-book depth panel (top-right, screen-space)
+                DrawBattlefield(rt, ctx);              // Conquerors battlefield placement advisor (top-right + unit badges)
             }
         }
         finally { rt.EndDraw(); }
@@ -587,16 +588,17 @@ public sealed class OverlayRenderer : IDisposable
         }
     }
 
-    /// <summary>Ritual tribute-shop reward values: a value chip centered on the bottom edge of each reward
-    /// tile in the open shop. Rects are screen-space (already scaled in Poe2Live.ReadRitualRewards); text +
-    /// tier color are precomputed in RadarApp. High-value rewards get a gold border. No world projection.</summary>
+    /// <summary>Reward-window item values (Ritual tribute shop, Conquerors War Spoils / War Provisions):
+    /// a value chip centered on the bottom edge of each reward tile. Rects are screen-space (already scaled
+    /// in Poe2Live.ReadRitualRewards); text + tier color are precomputed in RadarApp. High-value rewards get
+    /// a gold border. No world projection.</summary>
     private void DrawRitualRewards(ID2D1RenderTarget rt, RenderContext ctx)
     {
         if (ctx.RitualRewards is not { Count: > 0 } labels) return;
-        const float boxH = 20f;
+        const float boxH = 18f;
         foreach (var r in labels)
         {
-            var boxW = MathF.Max(44f, 7.5f * (r.Text.Length + 1));
+            var boxW = MathF.Max(42f, 7.2f * r.Text.Length + 6f);
             var cx = r.X + r.W * 0.5f;
             var top = r.Y + r.H - boxH;            // sit on the tile's bottom edge
             var box = new Vortice.RawRectF(cx - boxW * 0.5f, top, cx + boxW * 0.5f, top + boxH);
@@ -839,6 +841,296 @@ public sealed class OverlayRenderer : IDisposable
             rt.DrawText(ExchangeGuide.Rate(r), _tf!, new Rect(lx, cy, lx + ratioW, cy + rowH), _bStyle, DrawTextOptions.Clip);
             rt.DrawText(r.CumStock.ToString("N0"), _tf!, new Rect(rx - cumW, cy, rx, cy + rowH), _bStyle, DrawTextOptions.Clip);
             cy += rowH;
+        }
+    }
+
+    private static Color4 GradeColor(BattlefieldAdvisor.Grade g) => g switch
+    {
+        BattlefieldAdvisor.Grade.Strong  => new Color4(0.36f, 0.90f, 0.48f, 1f),
+        BattlefieldAdvisor.Grade.Good    => new Color4(0.92f, 0.80f, 0.34f, 1f),
+        BattlefieldAdvisor.Grade.Neutral => new Color4(0.78f, 0.82f, 0.88f, 1f),
+        _                                => new Color4(0.90f, 0.44f, 0.42f, 1f),
+    };
+
+    private static string ShortUnit(string name, int maxLen = 14)
+    {
+        if (string.IsNullOrEmpty(name)) return "";
+        var s = name.Replace("Ezomyte ", "Ez ").Replace("Skeleton ", "Skel ")
+                    .Replace("Faridun ", "Far ").Replace("Skulking ", "")
+                    .Replace("Lost Men ", "").Replace("Spined ", "");
+        return s.Length <= maxLen ? s : s[..(maxLen - 1)] + ".";
+    }
+
+    /// <summary>Conquerors Battlefield placement overlay: numbered badges + target slot pills on the 8
+    /// bottom-left unit portraits, plus a collapsible 4-lane x 2-row tactical placement card top-right.</summary>
+    private void DrawBattlefield(ID2D1RenderTarget rt, RenderContext ctx)
+    {
+        if (ctx.BattlefieldPlan is not { } plan) return;
+
+        // 1. Unit portrait badges (#1..#8 top-left + target F1..F4/B1..B4/BENCH top-right).
+        foreach (var b in plan.Badges)
+        {
+            var s = b.Slot;
+            if (s.W < 12f || s.H < 12f) continue;
+            var gCol = GradeColor(b.Grade);
+
+            // Top accent edge
+            _bStyle!.Color = gCol;
+            rt.FillRectangle(new Vortice.RawRectF(s.X + 1f, s.Y + 1f, s.X + s.W - 1f, s.Y + 3.5f), _bStyle);
+
+            // Slot number chip (#1..#8) top-left
+            var numTxt = $"#{s.SlotIndex}";
+            var numRect = new Vortice.RawRectF(s.X + 2f, s.Y + 4f, s.X + 24f, s.Y + 20f);
+            rt.FillRectangle(numRect, _bPanel!);
+            rt.DrawText(numTxt, _tf!, new Rect(numRect.Left + 3f, numRect.Top, numRect.Right + 6f, numRect.Bottom), _bText!, DrawTextOptions.Clip);
+
+            // Target slot chip (F1..F4 / B1..B4 / BENCH) top-right
+            var tgtW = b.TargetCode.Length * 7.2f + 8f;
+            var tgtRect = new Vortice.RawRectF(s.X + s.W - tgtW - 2f, s.Y + 4f, s.X + s.W - 2f, s.Y + 20f);
+            rt.FillRectangle(tgtRect, _bPanel!);
+            _bStyle.Color = gCol;
+            rt.DrawRectangle(tgtRect, _bStyle, 1f);
+            rt.DrawText(b.TargetCode, _tf!, new Rect(tgtRect.Left + 4f, tgtRect.Top, tgtRect.Right + 6f, tgtRect.Bottom), _bStyle, DrawTextOptions.Clip);
+        }
+
+        // 1b. World-projected placement labels (F1..F4, B1..B4 + assigned unit) directly on the 8 battlefield rectangles.
+        if (ctx.BattlefieldCameraMatrix is { } bm)
+        {
+            float winW = ctx.WindowWidth, winH = ctx.WindowHeight;
+            foreach (var cell in plan.Cells)
+            {
+                if (cell.WorldPos is not { } wp) continue;
+                var cw = wp.X * bm[3] + wp.Y * bm[7] + wp.Z * bm[11] + bm[15];
+                if (cw <= 0.0001f) continue;
+                var cxp = wp.X * bm[0] + wp.Y * bm[4] + wp.Z * bm[8] + bm[12];
+                var cyp = wp.X * bm[1] + wp.Y * bm[5] + wp.Z * bm[9] + bm[13];
+                float sx = (cxp / cw / 2f + 0.5f) * winW;
+                float sy = (0.5f - cyp / cw / 2f) * winH;
+                if (!float.IsFinite(sx) || !float.IsFinite(sy) || sx < -80f || sx > winW + 80f || sy < -40f || sy > winH + 40f)
+                    continue;
+
+                Color4 accent;
+                string line1, line2;
+                if (cell.IsSiege)
+                {
+                    accent = ColExchangeGold;
+                    line1 = "SIEGE";
+                    line2 = "Reserved";
+                }
+                else if (cell.Unit is { } u)
+                {
+                    accent = GradeColor(cell.Grade);
+                    line1 = $"#{u.SlotIndex} {ShortUnit(u.Troop.Name, 12)}";
+                    line2 = cell.Reason;
+                }
+                else
+                {
+                    accent = ColExchangeDim;
+                    line1 = "";
+                    line2 = "";
+                }
+
+                const float codeW = 26f;
+                if (line1.Length == 0)
+                {
+                    float pillW = codeW + 8f, pillH = 20f;
+                    var rect = new Vortice.RawRectF(sx - pillW * 0.5f, sy - pillH * 0.5f, sx + pillW * 0.5f, sy + pillH * 0.5f);
+                    rt.FillRectangle(rect, _bPanel!);
+                    _bStyle!.Color = accent;
+                    rt.DrawRectangle(rect, _bStyle, 1f);
+                    rt.DrawText(cell.Code, _tf!, new Rect(rect.Left + 8f, rect.Top + 2f, rect.Right + 4f, rect.Bottom), _bStyle, DrawTextOptions.Clip);
+                }
+                else
+                {
+                    int maxChars = Math.Max(line1.Length, line2.Length);
+                    float infoW = Math.Clamp(maxChars * 7.2f + 12f, 64f, 134f);
+                    float pillW = codeW + infoW;
+                    float pillH = line2.Length > 0 ? 34f : 22f;
+                    float pl = sx - pillW * 0.5f, pt = sy - pillH * 0.5f;
+                    var pill = new Vortice.RawRectF(pl, pt, pl + pillW, pt + pillH);
+                    rt.FillRectangle(pill, _bPanel!);
+
+                    // Highlighted code tag strip on the left so F1..F4 / B1..B4 pop immediately
+                    var tagRect = new Vortice.RawRectF(pl, pt, pl + codeW, pt + pillH);
+                    _bStyle!.Color = WithAlpha(accent, 0.24f);
+                    rt.FillRectangle(tagRect, _bStyle);
+                    _bStyle.Color = accent;
+                    rt.DrawLine(new NumVec2(pl + codeW, pt), new NumVec2(pl + codeW, pt + pillH), _bStyle, 1f);
+                    rt.DrawRectangle(pill, _bStyle, 1.2f);
+
+                    // Code text vertically centered in the left strip
+                    float codeY = pt + (pillH - 16f) * 0.5f;
+                    rt.DrawText(cell.Code, _tf!, new Rect(pl + 5f, codeY, pl + codeW + 4f, pt + pillH), _bText!, DrawTextOptions.Clip);
+
+                    // Assigned unit / Siege + reason on the right
+                    float tx = pl + codeW + 6f;
+                    if (line2.Length > 0)
+                    {
+                        rt.DrawText(line1, _tf!, new Rect(tx, pt + 2f, pl + pillW - 3f, pt + 18f), _bStyle, DrawTextOptions.Clip);
+                        _bStyle.Color = ColExchangeDim;
+                        rt.DrawText(line2, _tf!, new Rect(tx, pt + 17f, pl + pillW - 3f, pt + pillH), _bStyle, DrawTextOptions.Clip);
+                    }
+                    else
+                    {
+                        rt.DrawText(line1, _tf!, new Rect(tx, codeY, pl + pillW - 3f, pt + pillH), _bStyle, DrawTextOptions.Clip);
+                    }
+                }
+            }
+        }
+
+        // 2. Top-right collapsible Tactical Placement Card.
+        const float pad = 10f, titleH = 20f, subH = 16f, headH = 16f, laneH = 34f;
+        const float tabW = 108f, tabH = 22f;
+        float topY = 12f;
+
+        if (ctx.BattlefieldCollapsed)
+        {
+            float tx = ctx.WindowWidth - tabW - 12f;
+            var tab = new Vortice.RawRectF(tx, topY, tx + tabW, topY + tabH);
+            rt.FillRectangle(tab, _bPanel!);
+            _bStyle!.Color = ColExchangeGold;
+            rt.FillRectangle(new Vortice.RawRectF(tx, topY + tabH - 2f, tx + tabW, topY + tabH), _bStyle);
+            _bStyle.Color = ColExchangeFill;
+            rt.DrawText("+ Army Plan", _tf!, new Rect(tx + 8f, topY + 2f, tx + tabW - 4f, topY + tabH), _bStyle, DrawTextOptions.Clip);
+            _legendRowRects.Add((tab, "bf-collapse"));
+            return;
+        }
+
+        const float laneColW = 34f, backColW = 138f, frontColW = 138f, gapW = 10f, eFrontW = 122f, eBackW = 122f;
+        float w = pad * 2f + laneColW + backColW + frontColW + gapW + eFrontW + eBackW;
+        var benched = plan.Badges.Where(b => b.TargetCode == "BENCH").ToList();
+        float footH = benched.Count > 0 ? 18f : 0f;
+        float h = pad * 2f + titleH + 6f + subH + headH + laneH * 4f + footH + 4f;
+        float x = Math.Max(8f, ctx.WindowWidth - w - 12f);
+        float y = topY;
+
+        rt.FillRectangle(new Vortice.RawRectF(x, y, x + w, y + h), _bPanel!);
+        _bStyle!.Color = ColExchangeGold;
+        rt.DrawRectangle(new Vortice.RawRectF(x, y, x + w, y + h), _bStyle, 1f);
+
+        float lx = x + pad, rx = x + w - pad, cy = y + pad;
+
+        // Close/collapse X button
+        float bx = rx - 14f;
+        _bStyle.Color = ColExchangeDim;
+        rt.DrawText("X", _tf!, new Rect(bx, cy, rx, cy + titleH), _bStyle, DrawTextOptions.Clip);
+        _legendRowRects.Add((new Vortice.RawRectF(bx - 4f, cy - 2f, rx + 4f, cy + titleH), "bf-collapse"));
+
+        // Clickable Siege B3 toggle chip
+        var siegeTxt = plan.SiegeReserved ? "Siege B3: ON" : "Siege B3: OFF";
+        float siegeW = 94f;
+        var siegeRect = new Vortice.RawRectF(bx - siegeW - 10f, cy - 1f, bx - 10f, cy + 17f);
+        _bStyle.Color = plan.SiegeReserved ? new Color4(0.92f, 0.72f, 0.24f, 0.25f) : new Color4(1f, 1f, 1f, 0.08f);
+        rt.FillRectangle(siegeRect, _bStyle);
+        _bStyle.Color = plan.SiegeReserved ? ColExchangeGold : ColExchangeDim;
+        rt.DrawRectangle(siegeRect, _bStyle, 1f);
+        rt.DrawText(siegeTxt, _tf!, new Rect(siegeRect.Left + 6f, siegeRect.Top + 1f, siegeRect.Right + 4f, siegeRect.Bottom), _bStyle, DrawTextOptions.Clip);
+        _legendRowRects.Add((siegeRect, "bf-siege"));
+
+        // Title + gold accent rule
+        var pwr = (plan.PlayerPower > 0 || plan.EnemyPower > 0)
+            ? $"  ({plan.PlayerPower:N0} vs {plan.EnemyPower:N0})" : "";
+        rt.DrawText("Battlefield Plan" + pwr, _tf!, new Rect(lx, cy, siegeRect.Left - 6f, cy + titleH), _bText!, DrawTextOptions.Clip);
+        cy += titleH;
+        _bStyle.Color = ColExchangeGold;
+        rt.FillRectangle(new Vortice.RawRectF(lx, cy + 1f, rx, cy + 2.5f), _bStyle);
+        cy += 6f;
+
+        // Subtitle explaining lane orientation
+        _bStyle.Color = ColExchangeDim;
+        rt.DrawText("L1 = top-left lane  ->  L4 = bottom-right lane  |  #1-#8 match unit bar", _tf!,
+            new Rect(lx, cy, rx, cy + subH), _bStyle, DrawTextOptions.Clip);
+        cy += subH;
+
+        // Column headers
+        float cLane = lx;
+        float cBack = cLane + laneColW;
+        float cFront = cBack + backColW;
+        float cSep = cFront + frontColW + gapW * 0.5f;
+        float cEF = cFront + frontColW + gapW;
+        float cEB = cEF + eFrontW;
+
+        _bStyle.Color = ColExchangeFill;
+        rt.DrawText("LANE", _tf!, new Rect(cLane, cy, cBack, cy + headH), _bStyle, DrawTextOptions.Clip);
+        rt.DrawText("YOUR BACK (B)", _tf!, new Rect(cBack, cy, cFront, cy + headH), _bStyle, DrawTextOptions.Clip);
+        rt.DrawText("YOUR FRONT (F)", _tf!, new Rect(cFront, cy, cSep - 2f, cy + headH), _bStyle, DrawTextOptions.Clip);
+        _bStyle.Color = new Color4(0.95f, 0.55f, 0.50f, 1f);
+        rt.DrawText("ENEMY FRONT", _tf!, new Rect(cEF, cy, cEB, cy + headH), _bStyle, DrawTextOptions.Clip);
+        rt.DrawText("ENEMY BACK", _tf!, new Rect(cEB, cy, rx, cy + headH), _bStyle, DrawTextOptions.Clip);
+        cy += headH;
+
+        // Divider line between player side and enemy side
+        _bStyle.Color = new Color4(0.85f, 0.68f, 0.30f, 0.45f);
+        rt.FillRectangle(new Vortice.RawRectF(cSep - 1f, cy, cSep + 1f, cy + laneH * 4f), _bStyle);
+
+        for (int lane = 0; lane < 4; lane++)
+        {
+            if (lane % 2 == 1)
+            {
+                _bStyle.Color = new Color4(1f, 1f, 1f, 0.04f);
+                rt.FillRectangle(new Vortice.RawRectF(lx, cy, rx, cy + laneH - 1f), _bStyle);
+            }
+
+            var backCell = plan.Cells.FirstOrDefault(c => c.Lane == lane && !c.IsFront);
+            var frontCell = plan.Cells.FirstOrDefault(c => c.Lane == lane && c.IsFront);
+            var en = plan.Enemies[lane];
+
+            // Lane label
+            var lTag = lane == 0 ? "L1^" : lane == 3 ? "L4v" : $"L{lane + 1}";
+            _bStyle.Color = ColExchangeGold;
+            rt.DrawText(lTag, _tf!, new Rect(cLane, cy + 7f, cBack, cy + laneH), _bStyle, DrawTextOptions.Clip);
+
+            void DrawCell(BattlefieldAdvisor.CellPlan? cell, float cx, float cw)
+            {
+                if (cell is null) return;
+                if (cell.IsSiege)
+                {
+                    _bStyle!.Color = ColExchangeGold;
+                    rt.DrawText($"{cell.Code}  SIEGE", _tf!, new Rect(cx, cy + 2f, cx + cw, cy + 18f), _bStyle, DrawTextOptions.Clip);
+                    _bStyle.Color = ColExchangeDim;
+                    rt.DrawText("Reserved slot", _tf!, new Rect(cx, cy + 17f, cx + cw, cy + laneH), _bStyle, DrawTextOptions.Clip);
+                    return;
+                }
+                if (cell.Unit is not { } u)
+                {
+                    _bStyle!.Color = ColExchangeDim;
+                    rt.DrawText($"{cell.Code}  (empty)", _tf!, new Rect(cx, cy + 7f, cx + cw, cy + laneH), _bStyle, DrawTextOptions.Clip);
+                    return;
+                }
+                _bStyle!.Color = GradeColor(cell.Grade);
+                rt.DrawText($"#{u.SlotIndex} {ShortUnit(u.Troop.Name, 13)}", _tf!, new Rect(cx, cy + 1f, cx + cw - 2f, cy + 17f), _bStyle, DrawTextOptions.Clip);
+                _bStyle.Color = ColExchangeDim;
+                rt.DrawText($"{cell.Code} · {cell.Reason}", _tf!, new Rect(cx, cy + 16f, cx + cw - 2f, cy + laneH), _bStyle, DrawTextOptions.Clip);
+            }
+
+            DrawCell(backCell, cBack, backColW);
+            DrawCell(frontCell, cFront, frontColW);
+
+            void DrawEnemy(Poe2Battlefield.EnemySquad? es, string tag, float cx, float cw)
+            {
+                if (es is null)
+                {
+                    _bStyle!.Color = ColExchangeDim;
+                    rt.DrawText("—", _tf!, new Rect(cx, cy + 7f, cx + cw, cy + laneH), _bStyle, DrawTextOptions.Clip);
+                    return;
+                }
+                rt.DrawText($"{es.Count:N0} {ShortUnit(es.Troop.Name, 11)}", _tf!, new Rect(cx, cy + 1f, cx + cw - 2f, cy + 17f), _bText!, DrawTextOptions.Clip);
+                _bStyle!.Color = new Color4(0.95f, 0.65f, 0.45f, 0.9f);
+                rt.DrawText(tag.Length > 0 ? tag : "Melee", _tf!, new Rect(cx, cy + 16f, cx + cw - 2f, cy + laneH), _bStyle, DrawTextOptions.Clip);
+            }
+
+            DrawEnemy(en.Front, en.FrontTag, cEF, eFrontW);
+            DrawEnemy(en.Back, en.BackTag, cEB, eBackW);
+
+            cy += laneH;
+        }
+
+        if (benched.Count > 0)
+        {
+            cy += 3f;
+            var benchStr = "Bench: " + string.Join(", ", benched.Select(b => $"#{b.Slot.SlotIndex} {ShortUnit(b.Slot.Troop.Name, 14)} ({b.Slot.Count})"));
+            _bStyle.Color = new Color4(0.90f, 0.50f, 0.48f, 1f);
+            rt.DrawText(benchStr, _tf!, new Rect(lx, cy, rx, cy + footH), _bStyle, DrawTextOptions.Clip);
         }
     }
 

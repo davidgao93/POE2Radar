@@ -54,14 +54,16 @@ public sealed class PriceBook
     // Blades") are not a traded market on poe.ninja or anywhere — only UncutGems carry a value.
     // "Verisium" is the Expedition-2 / rune-crafting currency family (Runes of Aldur): the Alloys
     // (Mystic/Prismatic/Swift/Runic/… Alloy), Verisium, Starlit Ores, and Crests — the runeforge reward
-    // pool. Without it those rewards have no price and draw no overlay label.
+    // pool. "Forgemarks" is the Conquerors of Wraeclast (1.0) Forgemarks & Bloodmarks family (Bloodvials,
+    // Crimson/Sanguine/Sovereign Iron, Scarlet/Incurable/Undying Hide, Vermilion/Auric/Eternal Gold,
+    // Raw Bloodstone, Sanguar Oil/Resin/Thread).
     private static readonly string[] ExchangeTypes =
-        { "Currency", "Runes", "Fragments", "Essences", "Expedition", "Verisium", "Breach", "Ritual",
+        { "Currency", "Forgemarks", "Runes", "Fragments", "Essences", "Expedition", "Verisium", "Breach", "Ritual",
           "Delirium", "UncutGems", "Abyss", "SoulCores", "LineageSupportGems", "Idols" };
 
     private const string NinjaExchange = "https://poe.ninja/poe2/api/economy/exchange/current/overview";
     private const string NinjaStashItem = "https://poe.ninja/poe2/api/economy/stash/current/item/overview";
-    private const int CacheVersion = 1;
+    private const int CacheVersion = 2;
 
     private static readonly HttpClient Http = CreateHttp();
     private static readonly JsonSerializerOptions Json = new()

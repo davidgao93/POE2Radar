@@ -163,8 +163,10 @@ public static class Poe2
     public static class Camera
     {
         // The matrix is stored duplicated (two identical 0x40-byte copies back-to-back); the first
-        // copy is at +0x1A0. Row-major Matrix4x4; screen = project(world * M). Validated visually.
+        // copy is at +0x190. Row-major Matrix4x4; screen = project(world * M). Validated visually.
         public const int WorldToScreenMatrix = 0x190;
+        public const int OverrideCamera      = 0x460; // ✓ Steam 1.0: active orthographic planning camera ptr (Battlefield)
+        public const int OverrideMatrix      = 0x0F0; // ✓ Steam 1.0: W2S Matrix4x4 on OverrideCamera (dup at +0x130)
         public const int Zoom = 0x510; // initialized to 1.0 and observed at login; check live zoom
     }
 
@@ -567,7 +569,7 @@ public static class Poe2
     /// <c>--tooltip-capture</c>): all 5 offered rewards read as full item entities with no hover needed.</summary>
     public static class Ritual
     {
-        public const int TileSlotItem = 0x4F8; // ✓ item-slot UiElement → reward item Entity (also the flask-bar slot field)
+        public const int TileSlotItem = 0x4E0; // ✓ Steam 1.0 (27464856): shifted -0x18 (was 0x4F8). Universal item-slot UiElement → item Entity (Ritual, War Spoils/Provisions, Inventory, Flasks, Hover)
     }
 
     /// <summary>Atlas map-node UiElement (a subclass with its own vtable; ~1200+ instances live in the
@@ -652,5 +654,25 @@ public static class Poe2
         public const int FromUiRoot   = 0x7D8; // *(UiRoot + 0x7D8) → tracker container
         public const int WorldTracker = 0x630; // + 0x630 → world hover tracker
         public const int HoveredEntity = 0x18; // + 0x18 → hovered entity/element
+    }
+
+    /// <summary>Conquerors of Wraeclast (1.0) Battlefield planning screen + ConquerorsTroopTypes.dat schema.
+    /// Validated live on Steam build 27464856 (Noble Necropolis battlefield).</summary>
+    public static class Battlefield
+    {
+        public const int TroopRow         = 0x2D8; // ✓ unit-portrait UiElement → ConquerorsTroopTypes.dat row ptr
+        public const int TroopHolder      = 0x2E0; // ✓ unit-portrait UiElement → ConquerorsTroopTypes.dat file holder
+        public const int TroopStride      = 0x136; // ✓ packed 310-byte ConquerorsTroopTypes.dat row stride (137 rows)
+        public const int TroopId          = 0x000; // ✓ → UTF-16 internal id ("Ezomyte/LivingMercenary")
+        public const int TroopName        = 0x01D; // ✓ → UTF-16 display name ("Ezomyte Cleaver")
+        public const int TroopProperties  = 0x02D; // ✓ {i64 count, ptr} → ConquerorsTroopProperties.dat ref pairs
+        public const int TroopDesc        = 0x0B5; // ✓ → UTF-16 description
+        public const int TroopTags        = 0x0DD; // ✓ {i64 count, ptr} → ConquerorsTroopTags.dat ref pairs
+        public const int TroopResistances = 0x101; // ✓ {i64 count, ptr} → ConquerorsTroopResistances.dat ref pairs
+        public const int PlayerSlotsVec   = 0x380; // ✓ StdVector of 8 × 16-byte { Entity* marker, u8 row(0=B,1=F), u8 col(0..3) }
+        public const int EnemySlotsVec    = 0x398; // ✓ StdVector of 8 × 16-byte enemy placement markers
+        public const int SlotEntryStride  = 0x10;
+        public const int SlotRowOff       = 0x08;
+        public const int SlotColOff       = 0x09;
     }
 }

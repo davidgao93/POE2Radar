@@ -49,6 +49,8 @@ public sealed partial class Poe2Live
     // Reused camera-matrix buffers (read every render frame).
     private readonly byte[] _camBytes = new byte[64];
     private readonly float[] _camMatrix = new float[16];
+    private readonly byte[] _bfCamBytes = new byte[64];
+    private readonly float[] _bfCamMatrix = new float[16];
 
     public Poe2Live(MemoryReader reader, nint gameStateSlot)
     {
@@ -1275,16 +1277,17 @@ public sealed partial class Poe2Live
         return (ppx + rel.X, ppy + rel.Y);
     }
 
-    /// <summary>One offered reward in the post-ritual TRIBUTE SHOP: the reward item's identity (for pricing —
-    /// uniques key off <see cref="Art"/>, everything else off the base-type <see cref="Name"/>) and its tile's
-    /// SCREEN rect (already scaled). Value lookup + drawing happen overlay-side.</summary>
-    public readonly record struct RitualReward(Rarity Rarity, string? Art, string? Name, bool Identified, float X, float Y, float W, float H);
+    /// <summary>One offered reward in a reward-choice shop (Ritual tribute shop, Conquerors War Spoils /
+    /// War Provisions): the reward item's identity (for pricing — uniques key off <see cref="Art"/>,
+    /// everything else off the base-type <see cref="Name"/>), its stack count, and its tile's SCREEN rect
+    /// (already scaled). Value lookup + drawing happen overlay-side.</summary>
+    public readonly record struct RitualReward(Rarity Rarity, string? Art, string? Name, bool Identified, float X, float Y, float W, float H, int Stack = 1);
 
-    /// <summary>Read the post-ritual tribute shop's offered rewards (full item entities) so the overlay can
-    /// price each. The reward tiles are item-slot UiElements carrying their item Entity at
-    /// <see cref="Poe2Offsets.Ritual.TileSlotItem"/> (+0x4F8); ALL are present with no hover. Returns empty
-    /// when the shop is closed — gated on a shop-signature text element, so it's cheap when not shopping.
-    /// World thread (resolves item components via the per-area cache). See the ritual-rewards RE notes.</summary>
+    /// <summary>Read offered rewards (full item entities) from an open Ritual tribute shop or Conquerors
+    /// War Spoils / War Provisions window so the overlay can price each tile. The reward tiles are item-slot
+    /// UiElements carrying their item Entity at <see cref="Poe2.Ritual.TileSlotItem"/> (+0x4E0); ALL are
+    /// present with no hover. Returns empty when no reward window is open — gated on a panel-signature text
+    /// element, so it's cheap when closed. World thread (resolves item components via the per-area cache).</summary>
     public List<RitualReward> ReadRitualRewards(nint inGameState, float winW, float winH)
     {
         var result = new List<RitualReward>();
@@ -1292,9 +1295,10 @@ public sealed partial class Poe2Live
         if (uiRoot == 0) return result;
         const uint visBit = 1u << Poe2.UiElement.FlagVisibleBit;
 
-        // 1) Confirm the shop is open + find a signature text element. BFS the VISIBLE tree (invisible
-        //    subtrees pruned → cheap); the signature only renders while the tribute shop is up.
-        nint sigEl = 0;
+        // 1) Confirm a reward shop is open + collect signature text elements. BFS the VISIBLE tree
+        //    (invisible subtrees pruned → cheap). Collect candidates rather than stopping at the first
+        //    so a stray text hit (e.g. chat) can never shadow the actual reward window.
+        var sigEls = new List<nint>(2);
         var queue = new Queue<nint>(); queue.Enqueue(uiRoot);
         var visited = new HashSet<nint>();
         while (queue.Count > 0 && visited.Count < 20000)
@@ -1305,56 +1309,88 @@ public sealed partial class Poe2Live
             if (!visible && el != uiRoot) continue;             // prune invisible subtree
             if (ChildSpan(el, out var f, out var nn))
                 for (long k = 0; k < nn; k++) queue.Enqueue(Ptr(f + (nint)(k * 8)));
-            if (sigEl == 0)
-            {
-                var t = ReadStdWString(el + Poe2.UiElement.Text);
-                if (t.Length >= 6 && (t.Contains("Rituals Remaining", StringComparison.OrdinalIgnoreCase)
-                                      || t.Contains("tribute to the king", StringComparison.OrdinalIgnoreCase)))
-                    sigEl = el;
-            }
-        }
-        if (sigEl == 0) return result;   // shop closed
 
-        // 2) Walk UP from the signature element; at each ancestor look among its DIRECT children for the
-        //    reward grid (a container of item-slot tiles). Grid + signature share the shop-window ancestor;
-        //    the flask bar — the only other multi-slot item grid — is NOT under that window, so it's excluded.
-        var cur = sigEl;
+            var t = ReadStdWString(el + Poe2.UiElement.Text).Trim();
+            if (t.Length >= 6 && IsRewardWindowSignature(t))
+                sigEls.Add(el);
+        }
+        if (sigEls.Count == 0) return result;   // no reward shop open
+
+        // 2) Walk UP from each signature element (stopping before uiRoot so we never cross into the
+        //    player's inventory or flask bar); find the reward grid (container of item-slot tiles).
         nint grid = 0;
-        for (var up = 0; up < 8 && grid == 0; up++)
+        foreach (var sigEl in sigEls)
         {
-            grid = FindRewardGrid(cur);
-            var parent = Ptr(cur + Poe2.UiElement.Parent);
-            if (parent == 0) break;
-            cur = parent;
+            var cur = sigEl;
+            for (var up = 0; up < 8 && grid == 0; up++)
+            {
+                if (cur == uiRoot) break;
+                grid = FindRewardGrid(cur);
+                var parent = Ptr(cur + Poe2.UiElement.Parent);
+                if (parent == 0 || parent == uiRoot) break;
+                cur = parent;
+            }
+            if (grid != 0) break;
         }
         if (grid == 0 || !ChildSpan(grid, out var gf, out var gn)) return result;
 
-        // 3) Read each tile's item entity (+0x4F8) → identity, and its live screen rect.
+        // 3) Read each tile's item entity (+0x4E0) → identity + stack size, and its live screen rect.
         for (long i = 0; i < gn; i++)
         {
             var tile = Ptr(gf + (nint)(i * 8));
             var item = TileItem(tile);
             if (item == 0) continue;
             var (rarity, art, identified, name) = ReadIdentityFromItem(item);
+            var stackComp = ResolveComponent(item, "Stack");
+            var stack = 1;
+            if (stackComp != 0 && _reader.TryReadStruct<int>(stackComp + Poe2.StackComponent.Count, out var st) && st > 1)
+                stack = st;
             if (!TryUiElementRect(tile, winW, winH, out var x, out var y, out var w, out var h)) continue;
-            result.Add(new RitualReward(rarity, art, name, identified, x, y, w, h));
+            result.Add(new RitualReward(rarity, art, name, identified, x, y, w, h, stack));
         }
         return result;
     }
 
-    /// <summary>A reward-grid container among <paramref name="parent"/>'s DIRECT children: the child whose
-    /// own children are mostly item-slot tiles (item entity at +0x4F8). Returns the best (≥2 tiles) or 0.</summary>
+    private static bool IsRewardWindowSignature(string t)
+    {
+        if (t.Contains("Rituals Remaining", StringComparison.OrdinalIgnoreCase)
+            || t.Contains("tribute to the king", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (t.Length <= 40 && (t.Contains("War Spoils", StringComparison.OrdinalIgnoreCase)
+                               || t.Contains("War Provisions", StringComparison.OrdinalIgnoreCase)))
+            return true;
+        if (t.Length <= 24 && t.StartsWith("Take ", StringComparison.OrdinalIgnoreCase)
+            && (t.EndsWith(" item", StringComparison.OrdinalIgnoreCase)
+                || t.EndsWith(" items", StringComparison.OrdinalIgnoreCase)))
+            return true;
+        return false;
+    }
+
+    /// <summary>A reward-grid container among <paramref name="parent"/>'s children (or grandchildren):
+    /// the container whose own children are mostly item-slot tiles (item entity at +0x4E0). Supports up
+    /// to 128 tiles (e.g. 8×5 War Spoils grids) and single-item rewards. Returns the best match or 0.</summary>
     private nint FindRewardGrid(nint parent)
     {
         if (!ChildSpan(parent, out var first, out var n)) return 0;
         nint best = 0; var bestItems = 0;
-        for (long i = 0; i < n; i++)
+
+        void CheckCandidate(nint c)
         {
-            var c = Ptr(first + (nint)(i * 8));
-            if (!ChildSpan(c, out var cf, out var cn) || cn is < 1 or > 16) continue;
+            if (c == 0 || !ChildSpan(c, out var cf, out var cn) || cn is < 1 or > 128) return;
             var items = 0;
             for (long k = 0; k < cn; k++) if (TileItem(Ptr(cf + (nint)(k * 8))) != 0) items++;
-            if (items >= 2 && items > bestItems && items * 2 >= cn) { best = c; bestItems = items; }
+            if (items >= 1 && items > bestItems && items * 2 >= cn) { best = c; bestItems = items; }
+        }
+
+        for (long i = 0; i < n; i++) CheckCandidate(Ptr(first + (nint)(i * 8)));
+        if (best != 0) return best;
+
+        // Fallback: one level deeper in case a reward window wraps its grid inside a body container.
+        for (long i = 0; i < n && i < 16; i++)
+        {
+            var c = Ptr(first + (nint)(i * 8));
+            if (c == 0 || !ChildSpan(c, out var cf, out var cn) || cn > 16) continue;
+            for (long k = 0; k < cn; k++) CheckCandidate(Ptr(cf + (nint)(k * 8)));
         }
         return best;
     }
@@ -1602,6 +1638,19 @@ public sealed partial class Poe2Live
         if (_reader.TryReadBytes(cam + Poe2.Camera.WorldToScreenMatrix, _camBytes) != 64) return null;
         System.Buffer.BlockCopy(_camBytes, 0, _camMatrix, 0, 64);
         return _camMatrix;
+    }
+
+    /// <summary>Active Battlefield planning orthographic camera matrix (<c>*(Camera+0x460)+0x0F0</c>),
+    /// falling back to the main gameplay camera if no override camera is active.</summary>
+    public float[]? BattlefieldCameraMatrix(nint inGameState)
+    {
+        var cam = Ptr(inGameState + Poe2.InGameState.Camera);
+        if (cam == 0) return null;
+        var ov = Ptr(cam + Poe2.Camera.OverrideCamera);
+        var src = ov != 0 ? ov + Poe2.Camera.OverrideMatrix : cam + Poe2.Camera.WorldToScreenMatrix;
+        if (_reader.TryReadBytes(src, _bfCamBytes) != 64) return null;
+        System.Buffer.BlockCopy(_bfCamBytes, 0, _bfCamMatrix, 0, 64);
+        return _bfCamMatrix;
     }
 
     private EntityCategory Categorize(nint entity)

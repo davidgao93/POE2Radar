@@ -93,6 +93,7 @@ public sealed class RadarSettings
     // preset seeds ONCE even on a config from before the preset existed (where RulesInitialized was already
     // true). The seed is ADDITIVE — it only adds the built-in target names/colours, never clears user rules.
     public bool AtlasCastlesSeeded { get; set; }
+    public bool AtlasOutpostsSeeded { get; set; }
     public bool AtlasTargetsSeeded { get; set; }
     // DEBUG: draw EVERY atlas node (overriding the highlight-only rule) — for offset/coverage diagnostics.
     // Off by default: normally only nodes matching AtlasHighlightTags (or manually selected) are drawn.
@@ -195,6 +196,7 @@ public sealed class RadarSettings
     public TerrainSettings Terrain { get; set; } = new();
 
     // ── Ground-item value overlay (unique drops): name + price over the loot icon, border if above value. ──
+    public bool GroundForgemarksSeeded { get; set; }
     public GroundItemSettings GroundItems { get; set; } = new();
 
     // ── Hover price: chip beside the game's item tooltip (inventory/stash/vendor); stacks show per-unit + total. ──
@@ -208,6 +210,9 @@ public sealed class RadarSettings
     // ── Currency Exchange (Kalguur market) order-book depth overlay: top-right panel with the best
     //    offered/wanted ratios + depth. Mirrors the GroundItems/Monoliths settings pattern. ──
     public CurrencyExchangeSettings CurrencyExchange { get; set; } = new();
+
+    // ── Conquerors Battlefield placement overlay: 4-lane x 2-row counter plan + unit-bar slot badges. ──
+    public BattlefieldSettings Battlefield { get; set; } = new();
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -465,6 +470,14 @@ public sealed class CurrencyExchangeSettings
     public bool Collapsed { get; set; } = false; // card shrunk to a small "expand" tab (click to toggle)
 }
 
+/// <summary>Conquerors of Wraeclast (1.0) Battlefield placement advisor overlay.</summary>
+public sealed class BattlefieldSettings
+{
+    public bool Enabled { get; set; } = true;
+    public bool ReserveSiege { get; set; } = false; // manual override to reserve B3 for Siege even before auto-detected
+    public bool Collapsed { get; set; } = false;
+}
+
 public sealed class GroundItemSettings
 {
     public bool Enabled { get; set; } = true;
@@ -488,7 +501,7 @@ public sealed class GroundItemSettings
     // the high-value stackables. Empty list ⇒ nothing shows.
     public List<string> Categories { get; set; } = new()
     {
-        "Uniques", "Currency", "Runes", "SoulCores", "Essences", "Fragments",
+        "Uniques", "Currency", "Forgemarks", "Runes", "SoulCores", "Essences", "Fragments",
         "UncutGems", "Delirium", "Tablets", "Idols", "Abyss", "Ritual",
     };
 }
