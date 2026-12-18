@@ -36,6 +36,8 @@ Check(!Poe2Atlas.IsUsableRecruitmentOutpost("Conquerors_Endgame_Recruit", false,
 Check(!Poe2Atlas.IsUsableRecruitmentOutpost("Conquerors_Endgame_Recruit", false, true), "Consumed outpost is unmarked");
 Check(!Poe2Atlas.IsUsableRecruitmentOutpost("Conquerors_Endgame_Recruit", true, true), "Completed outpost is unmarked");
 Check(!Poe2Atlas.IsUsableRecruitmentOutpost("MapMire", true, false), "Normal accessible map is not an outpost");
+Check(Poe2Atlas.Classify("PlayerAtlasHideout") == "Player Hideout", "Active PlayerAtlasHideout classified");
+Check(Poe2Atlas.Classify("PlayerAtlasHideoutInert") == "Normal", "Inert PlayerAtlasHideout ignored");
 var powerOffers = RuneMonolithCatalog.Instance.Offers(32, 4, 6, false, 80);
 Check(powerOffers.Count == 2 && powerOffers.Any(o => o.Name == "Sovereign Alloy") &&
       powerOffers.Any(o => o.Name == "Void Flux"), "Monolith Power @ hole 5 offers");

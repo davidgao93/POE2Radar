@@ -16,6 +16,8 @@ public sealed class Poe2Atlas
 
     public const string RecruitmentOutpostCode = "Conquerors_Endgame_Recruit";
     public const string UsableOutpostKind = "Usable Outpost";
+    public const string PlayerHideoutCode = "PlayerAtlasHideout";
+    public const string PlayerHideoutKind = "Player Hideout";
 
     /// <summary>True when a Recruitment Outpost is connected to a completed Atlas node (accessible)
     /// and has not yet been consumed (completed).</summary>
@@ -26,6 +28,7 @@ public sealed class Poe2Atlas
     /// content like a boss modifier isn't reachable; this is the map TYPE's inherent class.)</summary>
     public static string Classify(string code)
     {
+        if (string.Equals(code, PlayerHideoutCode, StringComparison.Ordinal)) return PlayerHideoutKind;
         if (code.StartsWith("Conquerors_Castle_", StringComparison.Ordinal)) return "Castle";
         if (code.Contains("Citadel", StringComparison.Ordinal)) return "Citadel";
         if (code.Contains("UberBoss", StringComparison.Ordinal)) return "Boss";
@@ -76,7 +79,8 @@ public sealed class Poe2Atlas
             if (id == 0) continue;
             var code = _reader.ReadStringUtf16(id, 96);
             if (!code.StartsWith("Map", StringComparison.Ordinal) &&
-                !code.StartsWith("Conquerors_", StringComparison.Ordinal) && !liveCodes.Contains(code)) continue;
+                !code.StartsWith("Conquerors_", StringComparison.Ordinal) &&
+                !string.Equals(code, PlayerHideoutCode, StringComparison.Ordinal) && !liveCodes.Contains(code)) continue;
             var label = Ptr(row + Poe2.AreaInfo.Name);
             var name = label == 0 ? "" : _reader.ReadStringUtf16(label, 96).Trim();
             if (name.Length == 0) continue;
