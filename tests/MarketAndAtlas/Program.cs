@@ -88,4 +88,44 @@ var planSiege = BattlefieldAdvisor.Solve(bfSnap, reserveSiege: true);
 Check(planSiege.Cells.Single(c => c.Code == "B3").IsSiege, "B3 reserved for Siege");
 Check(planSiege.Badges.Count(b => b.TargetCode == "BENCH") == 1, "1 unit benched when Siege reserves B3");
 Check(planSiege.Badges.Single(b => b.TargetCode == "BENCH").Slot.SlotIndex == 2, "1-unit Gemling Sniper benched first");
-Console.WriteLine("Exchange, Atlas, Monolith, and Battlefield regression checks passed.");
+
+// Classic Expedition marker classification + order-sensitive planner & warning-remnant avoidance checks
+Check(Poe2Expedition.ClassifyMarker("Metadata/Terrain/Doodads/Leagues/Expedition/elitemarker_02.ao") == Poe2Expedition.TargetKind.RunicMonster, "Runic marker");
+Check(Poe2Expedition.ClassifyMarker("Metadata/Terrain/Doodads/Leagues/Expedition/ChestMarkers/ChestCurrency.ao") == Poe2Expedition.TargetKind.ChestCurrency, "Currency chest marker");
+Check(Poe2Expedition.ClassifyMarker("Metadata/Terrain/Doodads/Leagues/Expedition/monstermarker.ao") == Poe2Expedition.TargetKind.NormalMonster, "Normal monster marker");
+
+var expSnap = new Poe2Expedition.Snapshot(
+    HasEncounter: true, Detonated: false, IsLogbook: true,
+    DetonatorGrid: new(100, 100), DetonatorWorld: new() { X = 1087, Y = 1087, Z = 0 },
+    TotalExplosives: 3, RemainingExplosives: 3, RadiusBonusPct: 0, RangeBonusPct: 0,
+    AutoRadiusGrid: 30f, AutoRangeGrid: 87f,
+    Remnants:
+    [
+        new(1, new(140, 100), new() { X = 1522, Y = 1087, Z = 0 }, ["ExpeditionRelicUpsidePackSize", "ExpeditionRelicUpsideItemRarityMonster"]),
+        new(2, new(140, 160), new() { X = 1522, Y = 1739, Z = 0 }, ["ExpeditionRelicDownsideImmunePhysicalDamage", "ExpeditionRelicUpsideLogbookQuantity"]),
+    ],
+    Targets:
+    [
+        new(10, new(200, 100), new() { X = 2174, Y = 1087, Z = 0 }, Poe2Expedition.TargetKind.RunicMonster, "elitemarker.ao"),
+        new(11, new(205, 105), new() { X = 2228, Y = 1141, Z = 0 }, Poe2Expedition.TargetKind.RunicMonster, "elitemarker.ao"),
+        new(12, new(140, 162), new() { X = 1522, Y = 1761, Z = 0 }, Poe2Expedition.TargetKind.RunicMonster, "elitemarker.ao"),
+    ],
+    PlacedExplosives: []);
+
+var expCfg = new ExpeditionPlanner.Config
+{
+    WarnKeys = new HashSet<string>(["ImmunePhysical"], StringComparer.OrdinalIgnoreCase),
+    MaxSearchSeconds = 0.6f,
+    SearchThreads = 2,
+    PopulationSize = 40,
+};
+var orderRemnantFirst = ExpeditionPlanner.Evaluate(expSnap, null, expCfg, [new(140, 100), new(200, 100)]);
+var orderLootFirst    = ExpeditionPlanner.Evaluate(expSnap, null, expCfg, [new(200, 100), new(140, 100)]);
+Check(orderRemnantFirst.TotalScore > orderLootFirst.TotalScore, "Order-sensitive scoring: hitting upside remnant before runic loot scores higher");
+var hitWarn = ExpeditionPlanner.Evaluate(expSnap, null, expCfg, [new(140, 160), new(200, 100)]);
+Check(hitWarn.TotalWarningsHit == 1 && hitWarn.TotalScore == 0, "Warning remnant zeroes subsequent loot score");
+var solved = ExpeditionPlanner.SolveAsync(expSnap, null, expCfg).GetAwaiter().GetResult();
+Check(solved.Steps.Count == 3 && solved.TotalWarningsHit == 0 && solved.TotalScore >= orderRemnantFirst.TotalScore * 0.99,
+    "Genetic solver avoids physical immune remnant and maximizes upside-boosted runic loot");
+
+Console.WriteLine("Exchange, Atlas, Monolith, Battlefield, and Expedition regression checks passed.");
