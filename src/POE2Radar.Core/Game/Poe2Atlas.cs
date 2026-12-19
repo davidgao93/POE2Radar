@@ -241,7 +241,7 @@ public sealed class Poe2Atlas
 
         var matched = 0;
         _currentNodeGrid = null;
-        var resolveBudget = 80;  // cap new content resolves per call → spread the first-read cost
+        var resolveBudget = 40;  // cap new content resolves per call → keep RPM light while panning into new regions
         var allCached = true;    // false if any node was left unresolved this pass (budget spent)
         var buf = _nodeBuf;
         for (int i = 0; i < (int)count; i++)

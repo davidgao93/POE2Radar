@@ -1228,10 +1228,14 @@ public sealed class RadarApp : IDisposable
             if (ar.Open)
             {
                 _atlasPosCache.Clear();
+                var liveReads = 0;
+                const int maxLivePosReads = 250; // cap per-frame RPM when AtlasDrawAll has 1000+ marks
                 NumVec2? LivePosition(nint element)
                 {
                     if (element == 0) return null;
                     if (_atlasPosCache.TryGetValue(element, out var cached)) return cached;
+                    if (liveReads >= maxLivePosReads) return null;
+                    liveReads++;
                     NumVec2? position = _liveRender.TryRelPos(element, out var x, out var y) ? new NumVec2(x, y) : null;
                     _atlasPosCache[element] = position;
                     return position;
@@ -1438,6 +1442,13 @@ public sealed class RadarApp : IDisposable
         var player = _live.PlayerGrid(localPlayer) ?? NumVec2.Zero;
         _worldPlayer = player;   // for off-thread replans (EnqueueReplan)
 
+        // Check the full-screen Atlas FIRST. When the Atlas is open, its canvas exposes 1,500–3,000+
+        // visible UiElements (tens of thousands of nested children), which would cause every other
+        // UiRoot BFS walker (ReadRitualRewards's 20,000-node scan, ReadLootTags, ItemPanels, etc.)
+        // to hammer ReadProcessMemory while PoE2 is dynamically allocating/freeing Atlas widgets on pan.
+        UpdateAtlas(inGameState);
+        if (_atlasRender.Open) return;
+
         // Tick the player's vitals on THIS (world) reader too — not for the flask (that's on the render
         // thread's _liveRender), but for the side effect: it self-heals _live's Health-offset (drift) which
         // backs the monster HP reads in Entities()/ReadHp. Pre-split the one _live instance did both, so the
@@ -1529,11 +1540,6 @@ public sealed class RadarApp : IDisposable
         // Resolve + price unique ground drops (art basename → name + ex value) for the loot overlay.
         _priceBook.RefreshIfDue();
         var itemLabels = BuildItemLabels();
-
-        // Atlas F10 route — ReadNodes is cheap when the atlas is closed (it gates on the atlas
-        // panel's visible bit before any whole-tree scan), so this is safe each world tick. Publishes
-        // its own _atlasRender bundle.
-        UpdateAtlas(inGameState);
 
         // Rune-crafting reward prices — cheap when the panel is closed (the fingerprint walk bails at the
         // visible-gate step). Publishes its own _runeRender bundle.
@@ -3220,7 +3226,7 @@ public sealed class RadarApp : IDisposable
         // including the initial tag-resolution passes, and refresh rules immediately when they change.
         if (_atlasRender.Open && rulesVersion == _atlasLastRulesVersion && now < _atlasNextScan) return;
         _atlasLastRulesVersion = rulesVersion;
-        _atlasNextScan = now + (_atlas.AllTagsResolved ? 200 : 100);
+        _atlasNextScan = now + 250;
         var nodes = _atlas.ReadNodes(inGameState);
         if (nodes.Count == 0)
         {
