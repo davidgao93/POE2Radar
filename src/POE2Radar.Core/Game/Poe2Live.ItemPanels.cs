@@ -71,7 +71,9 @@ public sealed partial class Poe2Live
             if (ct.IsCancellationRequested || watch.ElapsedMilliseconds >= 400 || result.Count >= maxSlots) { complete = false; break; }
             var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var cur = grid;
-            for (var up = 0; cur != 0 && cur != root && up < 6; cur = Ptr(cur + Poe2.UiElement.Parent), up++)
+            // Specialty stash tabs (Currency, Essence, Fragment, etc.) nest item slots up to depth 12
+            // beneath the d=1 Stash window header (up=10..11), so walk up to 16 ancestors (stopping before root).
+            for (var up = 0; cur != 0 && cur != root && up < 16; cur = Ptr(cur + Poe2.UiElement.Parent), up++)
             {
                 if (texts.TryGetValue(cur, out var own)) labels.Add(own);
                 if (!children.TryGetValue(cur, out var kids)) continue;
